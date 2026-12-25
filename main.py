@@ -21,7 +21,7 @@ OUTPUT = HOME / "Videos/Super Deck Recording"
 SETTINGS = Path(decky.DECKY_PLUGIN_SETTINGS_DIR) / "settings.json"
 LOG = Path(decky.DECKY_PLUGIN_LOG_DIR) / "capture.log"
 LATEST_RELEASE_API = "https://api.github.com/repos/SuperSkypper/super-deck-recording/releases/latest"
-RELEASE_DOWNLOAD = "https://github.com/SuperSkypper/super-deck-recording/releases/download"
+RELEASE_DOWNLOAD = "https://github.com/SuperSkypper/super-deck-recording/releases/latest/download"
 RELEASE_ASSET = "Super-Deck-Recording.zip"
 VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
@@ -37,14 +37,13 @@ def release_status(installed, release):
         raise ValueError("Expected a stable release.")
     latest = release["tag_name"]
     available = version_parts(latest) > version_parts(installed)
-    url = f"{RELEASE_DOWNLOAD}/{latest}/{RELEASE_ASSET}"
     if not any(asset.get("name") == RELEASE_ASSET and asset.get("state") == "uploaded"
                and asset.get("size", 0) > 0
                for asset in release.get("assets", [])):
         raise ValueError("The latest release is missing its installable ZIP.")
     result = {"installed": installed, "latest": latest, "available": available}
     if available:
-        result["url"] = url
+        result["url"] = f"{RELEASE_DOWNLOAD}/{RELEASE_ASSET}"
     return result
 
 
@@ -294,7 +293,7 @@ class Capture:
             return "Recording with AMD VA-API"
         if time.monotonic() - self.started_at > 20:
             raise RuntimeError("Capture produced no video. See capture.log for details.")
-        return "Starting capture…"
+        return "Starting captureâ€¦"
 
     def stop(self):
         graceful = False
@@ -443,7 +442,7 @@ class Plugin:
     async def stop(self):
         if self.capture:
             capture, self.capture = self.capture, None
-            self.message = "Finishing recording…"
+            self.message = "Finishing recordingâ€¦"
             year_task, self.year_task = self.year_task, None
             saved = await asyncio.to_thread(capture.stop)
             year = self.release_years.get(capture.app_id)
@@ -496,4 +495,4 @@ class Plugin:
             await asyncio.to_thread(self.capture.start)
             if allowed not in self.release_years:
                 self.year_task = asyncio.create_task(asyncio.to_thread(fetch_release_year, allowed))
-            self.message = "Starting capture…"
+            self.message = "Starting captureâ€¦"

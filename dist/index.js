@@ -25,9 +25,33 @@ const setExcluded = callable("set_excluded");
 const checkForUpdate = callable("check_for_update");
 const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+async function copyInstallUrl(url, ownerDocument) {
+    const focused = ownerDocument.activeElement;
+    const field = ownerDocument.createElement("textarea");
+    field.value = url;
+    field.readOnly = true;
+    field.tabIndex = -1;
+    Object.assign(field.style, {
+        position: "fixed", top: "0", left: "0", width: "1px", height: "1px", opacity: "0",
+    });
+    ownerDocument.body.appendChild(field);
+    try {
+        field.focus({ preventScroll: true });
+        field.select();
+        if (ownerDocument.execCommand?.("copy")) return;
+    } catch {
+        // Try the asynchronous clipboard API if Steam's copy command fails.
+    } finally {
+        field.remove();
+        focused?.focus?.({ preventScroll: true });
+    }
+    await ownerDocument.defaultView.navigator.clipboard.writeText(url);
+}
+
 function UpdatePanel({ update, check }) {
     const [checking, setChecking] = SP_REACT.useState(false);
     const [copyStatus, setCopyStatus] = SP_REACT.useState("");
+    const installUrl = SP_REACT.useRef(null);
 
     async function refresh() {
         setChecking(true);
@@ -41,7 +65,7 @@ function UpdatePanel({ update, check }) {
 
     async function copyLink() {
         try {
-            await navigator.clipboard.writeText(update.url);
+            await copyInstallUrl(update.url, installUrl.current?.ownerDocument ?? document);
             setCopyStatus("Install link copied.");
         } catch {
             setCopyStatus("Could not copy the link. Use the URL shown below.");
@@ -60,7 +84,7 @@ function UpdatePanel({ update, check }) {
             h(ButtonItem, { layout: "below", onClick: copyLink }, "Copy install URL")),
         update?.available && h(PanelSectionRow, null, h("div", null,
             "Use Install Plugin from URL in Decky Developer settings.",
-            h("div", { style: { overflowWrap: "anywhere", userSelect: "text" } }, update.url),
+            h("div", { ref: installUrl, style: { overflowWrap: "anywhere", userSelect: "text" } }, update.url),
             copyStatus && h("div", { role: "status" }, copyStatus)
         ))
     );
