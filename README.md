@@ -1,0 +1,33 @@
+# Super Deck Recording
+
+Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Use **Excluded games** para adicionar um jogo instalado ou o jogo em execução à lista de exclusão. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
+
+## Captura
+
+A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
+
+Arquivos MP4 são salvos em `~/Videos/Super Deck Recording`. As três faixas de áudio são, em ordem:
+
+1. Jogo e microfone interno, mixados. Faixa padrão.
+2. Áudio do jogo.
+3. Microfone interno do Steam Deck.
+
+A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar ao App ID pelo processo de áudio. O jogo continua audível pelo dispositivo de saída que estava ativo no início da gravação. Um jogo cujo servidor de áudio não expõe essa associação pode ficar sem áudio na faixa 2.
+
+## Instalação e teste no Deck
+
+- Requisitos no SteamOS: Decky Loader, Gaming Mode, PipeWire com compatibilidade PulseAudio (`pw-dump` e `pactl`), GStreamer com `pipewiresrc` e `y4menc`, e FFmpeg com entrada PulseAudio, encoder `h264_vaapi` e suporte a `hybrid_fragmented` no muxer MP4. O ZIP inclui o plugin. Esses componentes precisam estar disponíveis no SteamOS.
+- Confirme os elementos com `gst-inspect-1.0 pipewiresrc` e `gst-inspect-1.0 y4menc`. Confira `h264_vaapi` em `ffmpeg -encoders` e `hybrid_fragmented` em `ffmpeg -h muxer=mp4`.
+- Selecione o microfone interno em **Settings → Audio**. Instale o ZIP em **Decky → Settings → Developer → Install Plugin from ZIP**.
+- Abra um jogo, fale no microfone e feche o jogo. Abra o MP4 e confira o vídeo e as três faixas. Adicione o jogo à lista de exclusão e abra-o novamente para confirmar que nenhuma gravação é iniciada.
+- Se o painel mostrar um erro de captura, consulte `capture.log` no diretório de logs do plugin.
+
+## Recuperação após uma falha
+
+Durante a captura, o FFmpeg grava um `.partial.mp4` em fragmentos usando keyframes com intervalo máximo nominal de dois segundos a 60 fps. Ao encerrar normalmente, ele finaliza o MP4 e o plugin retira o sufixo `.partial`.
+
+Se o processo cair ou faltar energia, o arquivo parcial fica na pasta de gravações. Os fragmentos já escritos podem ser recuperados. Quadros e áudio do fragmento em andamento, assim como dados ainda em cache, podem se perder. Para gerar um MP4 a partir dos fragmentos legíveis, mantendo as três faixas e sem recodificar:
+
+```sh
+ffmpeg -i "gravacao.partial.mp4" -map 0 -c copy "gravacao-recuperada.mp4"
+```

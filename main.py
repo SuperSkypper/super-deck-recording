@@ -1,0 +1,351 @@
+import asyncio
+import json
+import os
+import pwd
+import re
+import signal
+import subprocess
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+import decky
+
+HOME = Path(decky.DECKY_USER_HOME)
+STEAMAPPS = HOME / ".local/share/Steam/steamapps"
+OUTPUT = HOME / "Videos/Super Deck Recording"
+SETTINGS = Path(decky.DECKY_PLUGIN_SETTINGS_DIR) / "settings.json"
+LOG = Path(decky.DECKY_PLUGIN_LOG_DIR) / "capture.log"
+
+
+def installed_games():
+    libraries = [STEAMAPPS]
+    folders = STEAMAPPS / "libraryfolders.vdf"
+    if folders.is_file():
+        libraries.extend(Path(folder) / "steamapps" for folder in re.findall(
+            r'"path"\s+"([^"]+)"', folders.read_text(encoding="utf-8", errors="replace")
+        ))
+    games = {}
+    for library in dict.fromkeys(libraries):
+        for manifest in library.glob("appmanifest_*.acf"):
+            app_id = manifest.stem.removeprefix("appmanifest_")
+            name = re.search(r'"name"\s+"([^"]+)"', manifest.read_text(encoding="utf-8", errors="replace"))
+            if app_id.isdecimal() and name:
+                games[app_id] = name[1]
+    return games
+
+
+def running_games():
+    # Deck Logs: the waitforexitandrun wrapper distinguishes play from updates.
+    result = subprocess.run(["ps", "-e", "-o", "args="], check=True,
+                            capture_output=True, text=True, errors="replace", timeout=3)
+    return set(re.findall(
+        r"(?m)^[ \t]*(?:\S*/)?reaper\s+SteamLaunch\s+AppId=([0-9]+)\s+.*\bwaitforexitandrun\b",
+        result.stdout,
+    ))
+
+
+def game_stream(properties, app_id):
+    try:
+        pid = int(properties.get("application.process.id", "0"))
+        if pid <= 0:
+            return False
+        environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except (ValueError, OSError):
+        return False
+    return any(f"{key}={app_id}".encode() in environment for key in ("SteamAppId", "SteamGameId"))
+
+
+def encoder_command(device, monitor, mic, output):
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
+        "-vaapi_device", device,
+        "-thread_queue_size", "64", "-f", "yuv4mpegpipe", "-i", "pipe:0",
+        "-thread_queue_size", "256", "-f", "pulse", "-i", monitor,
+        "-thread_queue_size", "256", "-f", "pulse", "-i", mic,
+        "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=longest:normalize=1[mix]",
+        "-map", "0:v:0", "-map", "[mix]", "-map", "1:a:0", "-map", "2:a:0",
+        "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "22", "-g", "120",
+        "-c:a", "aac", "-b:a", "160k", "-shortest",
+        "-metadata:s:a:0", "handler_name=Game + microphone",
+        "-metadata:s:a:1", "handler_name=Game",
+        "-metadata:s:a:2", "handler_name=Steam Deck microphone",
+        "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
+        "-movflags", "+hybrid_fragmented+frag_keyframe",
+        "-f", "mp4", str(output),
+    ]
+
+
+class Capture:
+    def __init__(self, app_id, name):
+        self.app_id = app_id
+        account = pwd.getpwuid(HOME.stat().st_uid)
+        runtime = f"/run/user/{account.pw_uid}"
+        self.options = {
+            "user": account.pw_uid,
+            "group": account.pw_gid,
+            "extra_groups": os.getgrouplist(account.pw_name, account.pw_gid),
+            "env": {
+                "HOME": str(HOME), "USER": account.pw_name, "PATH": "/usr/bin:/bin",
+                "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
+            },
+            "cwd": str(HOME),
+        }
+        self.modules = []
+        self.moved = {}
+        self.video = None
+        self.encoder = None
+        self.started_at = None
+        self.sink = f"super_deck_recording_{uuid4().hex[:10]}"
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)[:60].strip(" .") or app_id
+        self.output = OUTPUT / f"{safe_name} - {datetime.now():%Y-%m-%d %H-%M-%S} - {self.sink[-10:]}.mp4"
+        self.partial = self.output.with_suffix(".partial.mp4")
+
+    def run(self, *args):
+        result = subprocess.run(args, **self.options, capture_output=True,
+                                text=True, errors="replace", timeout=5)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or f"{args[0]} failed.")
+        return result.stdout.strip()
+
+    def pulse(self, kind):
+        return json.loads(self.run("pactl", "--format=json", "list", kind))
+
+    def route_game(self):
+        for stream in self.pulse("sink-inputs"):
+            props = stream.get("properties", {})
+            index = stream["index"]
+            if stream["sink"] != self.sink_index and game_stream(props, self.app_id):
+                try:
+                    self.run("pactl", "move-sink-input", str(index), self.sink)
+                except RuntimeError:
+                    continue  # The game can close a stream while we are moving it.
+                self.moved[index] = (stream["sink"], props.get("application.process.id"))
+
+    def internal_mic(self):
+        for source in self.pulse("sources"):
+            name = source["name"]
+            port = source.get("active_port")
+            if isinstance(port, dict):
+                port = port.get("name")
+            if name.endswith(".monitor"):
+                continue
+            if port == "analog-input-internal-mic" or (port and
+                    ("internal-mic" in port.lower() or "digital-mic" in port.lower())):
+                return name
+        raise RuntimeError("Select the Steam Deck internal microphone in Steam audio settings.")
+
+    def start(self):
+        muxer = self.run("ffmpeg", "-hide_banner", "-h", "muxer=mp4")
+        if "hybrid_fragmented" not in muxer:
+            raise RuntimeError("The installed FFmpeg does not support hybrid fragmented MP4.")
+        graph = json.loads(self.run("pw-dump"))
+        if not any(node.get("info", {}).get("props", {}).get("node.name") == "gamescope"
+                   for node in graph if node.get("type") == "PipeWire:Interface:Node"):
+            raise RuntimeError("Gamescope capture is unavailable. Switch to Gaming Mode.")
+        for element in ("pipewiresrc", "y4menc"):
+            try:
+                self.run("gst-inspect-1.0", element)
+            except (OSError, RuntimeError) as error:
+                raise RuntimeError(f"Required GStreamer element is unavailable: {element}.") from error
+        device = next((str(node) for node in sorted(Path("/dev/dri").glob("renderD*"))
+                       if (Path("/sys/class/drm") / node.name / "device/vendor").read_text().strip() == "0x1002"), None)
+        if not device:
+            raise RuntimeError("The AMD GPU render device is unavailable.")
+
+        mic = self.internal_mic()
+        self.playback = self.run("pactl", "get-default-sink")
+        self.run("mkdir", "-p", "--", str(OUTPUT))
+        self.modules.append(self.run("pactl", "load-module", "module-null-sink",
+                                     f"sink_name={self.sink}", "rate=48000", "channels=2"))
+        self.sink_index = next(sink["index"] for sink in self.pulse("sinks") if sink["name"] == self.sink)
+        self.modules.append(self.run("pactl", "load-module", "module-loopback",
+                                     f"source={self.sink}.monitor", f"sink={self.playback}", "latency_msec=30",
+                                     "source_dont_move=true", "sink_dont_move=true"))
+        # Explicit game streams only. The loopback keeps them audible on the Deck.
+        self.route_game()
+        with LOG.open("wb") as log:
+            self.video = subprocess.Popen(
+                ["gst-launch-1.0", "-q", "pipewiresrc", "target-object=gamescope",
+                 "do-timestamp=true", "!", "queue", "!", "videoconvert", "!", "videorate",
+                 "!", "video/x-raw,format=I420,framerate=60/1", "!", "y4menc", "!",
+                 "fdsink", "fd=1", "sync=false"],
+                **self.options, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
+            )
+            try:
+                self.encoder = subprocess.Popen(
+                    encoder_command(device, f"{self.sink}.monitor", mic, self.partial),
+                    **self.options, stdin=self.video.stdout, stdout=log, stderr=log,
+                )
+            finally:
+                self.video.stdout.close()
+        self.started_at = time.monotonic()
+
+    def status(self):
+        if self.encoder.poll() is not None or self.video.poll() is not None:
+            return "Capture stopped unexpectedly. See capture.log for GPU/PipeWire details."
+        if self.partial.is_file() and self.partial.stat().st_size:
+            return "Recording with AMD VA-API"
+        if time.monotonic() - self.started_at > 20:
+            raise RuntimeError("Capture produced no video. See capture.log for details.")
+        return "Starting capture…"
+
+    def stop(self):
+        graceful = False
+        try:
+            if self.encoder and self.encoder.poll() is None:
+                try:
+                    self.encoder.send_signal(signal.SIGINT)
+                    graceful = self.encoder.wait(timeout=6) in (0, 255)
+                except ProcessLookupError:
+                    pass
+                except subprocess.TimeoutExpired:
+                    self.encoder.kill()
+                    self.encoder.wait()
+            if self.video and self.video.poll() is None:
+                self.video.terminate()
+                try:
+                    self.video.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.video.kill()
+                    self.video.wait()
+        finally:
+            if self.moved:
+                try:
+                    for stream in self.pulse("sink-inputs"):
+                        previous = self.moved.get(stream["index"])
+                        if previous and stream["sink"] == self.sink_index and previous[1] == stream.get(
+                            "properties", {}
+                        ).get("application.process.id"):
+                            try:
+                                self.run("pactl", "move-sink-input", str(stream["index"]), str(previous[0]))
+                            except (OSError, RuntimeError, subprocess.SubprocessError):
+                                decky.logger.warning("Could not restore a game audio stream.")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    decky.logger.warning("Could not inspect game audio while stopping capture.")
+            for module in reversed(self.modules):
+                try:
+                    self.run("pactl", "unload-module", module)
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    decky.logger.warning("Could not unload audio module %s.", module)
+        if graceful and self.partial.is_file() and self.partial.stat().st_size > 0:
+            self.run("mv", "--", str(self.partial), str(self.output))
+            return self.output.name
+        return None
+
+
+class Plugin:
+    async def _main(self):
+        try:
+            self.settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.settings = {}
+        self.games = {}
+        self.current = None
+        self.capture = None
+        self.attempted = None
+        self.message = "Waiting for a game"
+        self.last_file = None
+        self.quitting = False
+        self.task = asyncio.create_task(self.monitor())
+
+    async def _unload(self):
+        self.quitting = True
+        await self.task
+        await self.stop()
+
+    async def get_games(self):
+        self.games = await asyncio.to_thread(installed_games)
+        return self.games
+
+    async def get_status(self):
+        return {
+            "enabled": self.settings.get("enabled", True),
+            "excluded": self.settings.get("excluded", {}),
+            "current": self.current,
+            "message": self.message,
+            "folder": str(OUTPUT),
+            "lastFile": self.last_file,
+        }
+
+    def save(self, new_settings):
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=SETTINGS.parent,
+                                         delete=False) as config:
+            temporary = Path(config.name)
+            try:
+                json.dump(new_settings, config)
+                config.close()
+                temporary.replace(SETTINGS)
+            finally:
+                temporary.unlink(missing_ok=True)
+        self.settings = new_settings
+
+    async def set_enabled(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError("Invalid recording setting.")
+        self.save({**self.settings, "enabled": enabled})
+        return await self.get_status()
+
+    async def set_excluded(self, app_id, excluded):
+        if not isinstance(app_id, str) or not re.fullmatch(r"[0-9]{1,12}", app_id) or not isinstance(excluded, bool):
+            raise ValueError("Invalid game exclusion.")
+        games = dict(self.settings.get("excluded", {}))
+        if excluded:
+            games[app_id] = self.games.get(app_id, f"Steam App {app_id}")
+        else:
+            games.pop(app_id, None)
+        self.save({**self.settings, "excluded": games})
+        return await self.get_status()
+
+    async def stop(self):
+        if self.capture:
+            capture, self.capture = self.capture, None
+            self.message = "Finishing recording…"
+            saved = await asyncio.to_thread(capture.stop)
+            if saved:
+                self.last_file = saved
+
+    async def monitor(self):
+        while not self.quitting:
+            try:
+                await self.tick()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                decky.logger.exception("Recording failed")
+                try:
+                    await self.stop()
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    decky.logger.exception("Could not finalize recording")
+                self.message = str(error)
+            await asyncio.sleep(1)
+
+    async def tick(self):
+        games = await asyncio.to_thread(running_games)
+        if self.current not in games:
+            self.current = min(games, default=None)
+        excluded = self.settings.get("excluded", {})
+        enabled = self.settings.get("enabled", True)
+        allowed = self.current if enabled and self.current not in excluded else None
+        if self.capture and self.capture.app_id != allowed:
+            await self.stop()
+            self.attempted = None
+        if allowed is None:
+            self.attempted = None
+            self.message = ("Automatic recording is off" if not enabled else
+                            "Game excluded from recording" if self.current else "Waiting for a game")
+        elif self.capture:
+            self.message = await asyncio.to_thread(self.capture.status)
+            if self.capture.encoder.poll() is not None or self.capture.video.poll() is not None:
+                error = self.message
+                await self.stop()
+                self.message = error
+            else:
+                await asyncio.to_thread(self.capture.route_game)
+        elif self.attempted != allowed:
+            self.attempted = allowed
+            self.games = await asyncio.to_thread(installed_games)
+            self.capture = Capture(allowed, self.games.get(allowed, f"Steam App {allowed}"))
+            await asyncio.to_thread(self.capture.start)
+            self.message = "Starting capture…"
