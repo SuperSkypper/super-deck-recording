@@ -439,15 +439,23 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
         )
     );
 };
-// Steam's EAppType_Game. Shortcuts, applications, tools and runtimes have other types.
+// Steam's EAppType values for games, library software and non-Steam shortcuts.
 const STEAM_GAME_TYPE = 1;
+const STEAM_APPLICATION_TYPE = 2;
+const STEAM_SHORTCUT_TYPE = 0x40000000;
 const GAMES_PER_PAGE = 10;
 
 function getGameEntries(installed, excluded, store) {
-    const entries = { ...excluded, ...installed };
-    return Object.entries(entries)
-        .filter(([id]) => store.GetAppOverviewByAppID(Number(id))?.app_type === STEAM_GAME_TYPE)
-        .sort(([, left], [, right]) => left.localeCompare(right));
+    const entries = new Map();
+    for (const [id, name] of Object.entries({ ...excluded, ...installed })) {
+        const type = store.GetAppOverviewByAppID(Number(id))?.app_type;
+        if (type === STEAM_GAME_TYPE || type === STEAM_APPLICATION_TYPE) entries.set(id, name);
+    }
+    for (const app of store.allApps ?? []) {
+        if (app.app_type !== STEAM_SHORTCUT_TYPE || !Number.isSafeInteger(app.appid) || !app.display_name?.trim()) continue;
+        entries.set(String(app.appid >>> 0), app.display_name);
+    }
+    return [...entries].sort(([, left], [, right]) => left.localeCompare(right));
 }
 
 function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
@@ -474,7 +482,7 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
             } catch {
                 if (active) {
                     setEntries([]);
-                    showError("Could not load Steam games.");
+                    showError("Could not load Steam games and apps.");
                 }
             }
         }
@@ -482,11 +490,11 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
         return () => { active = false; };
     }, []);
 
-    async function changeExclusion(id, isExcluded) {
+    async function changeExclusion(id, isExcluded, name) {
         setSaving(true);
         showError("");
         try {
-            const next = await setExcluded(id, isExcluded);
+            const next = await setExcluded(id, isExcluded, name);
             setGameExclusions(next.excluded);
             onSave(next);
         } catch {
@@ -510,7 +518,7 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
             h(DFL.DialogControlsSection, null,
                 h(DFL.Focusable, { "flow-children": "column" },
                     h(DFL.TextField, {
-                        label: "Search Steam Games", value: query,
+                        label: "Search Games and Apps", value: query,
                         onChange: event => { setQuery(event.target.value); setPage(0); },
                     }),
                     pageCount > 1 && h(DFL.Focusable, {
@@ -537,14 +545,14 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
                         disabled: Boolean(term),
                         onChange: value => { setOnlyExcluded(value); setPage(0); },
                     }),
-                    entries === null && h("div", { role: "status" }, "Loading Steam games…"),
+                    entries === null && h("div", { role: "status" }, "Loading Steam games and apps…"),
                     error && h("div", { role: "alert" }, error),
                     entries !== null && !error && matches.length === 0 &&
-                        h("div", { role: "status" }, "No matching Steam games."),
+                        h("div", { role: "status" }, "No matching Steam games or apps."),
                     ...visible.map(([id, name]) => h(ToggleField, {
                         bottomSeparator: "none",
                         key: id, label: name, checked: id in excluded, disabled: saving,
-                        onChange: value => changeExclusion(id, value),
+                        onChange: value => changeExclusion(id, value, name),
                     }))
                 )
             )

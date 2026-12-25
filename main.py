@@ -1019,12 +1019,13 @@ class Plugin:
         self.save({**self.settings, "enabled": enabled})
         return await self.get_status()
 
-    async def set_excluded(self, app_id, excluded):
+    async def set_excluded(self, app_id, excluded, name=None):
         if not isinstance(app_id, str) or not re.fullmatch(r"[0-9]{1,12}", app_id) or not isinstance(excluded, bool):
             raise ValueError("Invalid game exclusion.")
         games = dict(self.settings.get("excluded", {}))
         if excluded:
-            games[app_id] = self.games.get(app_id, f"Steam App {app_id}")
+            label = name.strip()[:256] if isinstance(name, str) else ""
+            games[app_id] = self.games.get(app_id) or label or f"Steam App {app_id}"
         else:
             games.pop(app_id, None)
         self.save({**self.settings, "excluded": games})
