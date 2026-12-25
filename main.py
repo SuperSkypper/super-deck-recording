@@ -48,16 +48,86 @@ def release_status(installed, release):
     return result
 
 
-def check_latest_release():
-    installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
+def steam_os_tls():
     # Decky can run under a bundled Python. Prefer the SteamOS system CA bundle.
     bundle = Path("/etc/ssl/certs/ca-certificates.crt")
-    context = ssl.create_default_context(cafile=str(bundle) if bundle.is_file() else None)
+    return ssl.create_default_context(cafile=str(bundle) if bundle.is_file() else None)
+
+
+def fetch_release_year(app_id):
+    request = Request(
+        f"https://store.steampowered.com/api/appdetails?appids={app_id}&filters=release_date",
+        headers={"User-Agent": "Super-Deck-Recording"},
+    )
+    try:
+        with urlopen(request, timeout=5, context=steam_os_tls()) as response:
+            details = json.load(response).get(app_id, {})
+        date = details.get("data", {}).get("release_date", {}).get("date", "")
+        year = re.search(r"\b(?:19|20)[0-9]{2}\b", date)
+        return year[0] if year else None
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        decky.logger.warning("Could not look up release year for Steam app %s: %s", app_id, error)
+        return None
+
+
+def recording_stem(started, name, app_id, year=None):
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).split()
+    safe_name = " ".join(safe_name).encode("utf-8")[:160].decode("utf-8", errors="ignore").strip(" .")
+    year_suffix = f" ({year})" if year else ""
+    return f"{{{started:%y%m%d-%H%M%S}}} {safe_name or app_id}{year_suffix} {{SD}}"
+
+
+def deck_user():
+    account = pwd.getpwuid(HOME.stat().st_uid)
+    runtime = f"/run/user/{account.pw_uid}"
+    return {
+        "user": account.pw_uid,
+        "group": account.pw_gid,
+        "extra_groups": os.getgrouplist(account.pw_name, account.pw_gid),
+        "env": {
+            "HOME": str(HOME), "USER": account.pw_name, "PATH": "/usr/bin:/bin",
+            "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
+        },
+        "cwd": str(HOME),
+    }
+
+
+def folder_path(path):
+    if not isinstance(path, str) or not Path(path).is_absolute() or "\0" in path:
+        raise ValueError("Choose an absolute folder path.")
+    return Path(path)
+
+
+def inspect_folder(path):
+    result = subprocess.run(
+        ["find", "-L", str(path), "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-print0"],
+        **deck_user(), capture_output=True, timeout=5,
+    )
+    if result.returncode and not result.stdout:
+        raise RuntimeError("Could not open this folder.")
+    children = sorted((os.fsdecode(entry) for entry in result.stdout.split(b"\0") if entry),
+                      key=str.casefold)
+    return {
+        "path": str(path),
+        "parent": str(path.parent) if path.parent != path else None,
+        "folders": [{"name": Path(entry).name, "path": entry} for entry in children],
+    }
+
+
+def check_output_folder(path):
+    result = subprocess.run(["test", "-d", str(path), "-a", "-w", str(path), "-a", "-x", str(path)],
+                            **deck_user(), timeout=5)
+    if result.returncode:
+        raise RuntimeError("Choose a folder the Steam Deck user can write to.")
+
+
+def check_latest_release():
+    installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
     request = Request(LATEST_RELEASE_API, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": "Super-Deck-Recording",
     })
-    with urlopen(request, timeout=8, context=context) as response:
+    with urlopen(request, timeout=8, context=steam_os_tls()) as response:
         return release_status(installed, json.load(response))
 
 
@@ -120,29 +190,20 @@ def encoder_command(device, monitor, mic, output):
 
 
 class Capture:
-    def __init__(self, app_id, name):
+    def __init__(self, app_id, name, folder):
         self.app_id = app_id
-        account = pwd.getpwuid(HOME.stat().st_uid)
-        runtime = f"/run/user/{account.pw_uid}"
-        self.options = {
-            "user": account.pw_uid,
-            "group": account.pw_gid,
-            "extra_groups": os.getgrouplist(account.pw_name, account.pw_gid),
-            "env": {
-                "HOME": str(HOME), "USER": account.pw_name, "PATH": "/usr/bin:/bin",
-                "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
-            },
-            "cwd": str(HOME),
-        }
+        self.name = name
+        self.folder = folder
+        self.started = datetime.now()
+        self.options = deck_user()
         self.modules = []
         self.moved = {}
         self.video = None
         self.encoder = None
         self.started_at = None
         self.sink = f"super_deck_recording_{uuid4().hex[:10]}"
-        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)[:60].strip(" .") or app_id
-        self.output = OUTPUT / f"{safe_name} - {datetime.now():%Y-%m-%d %H-%M-%S} - {self.sink[-10:]}.mp4"
-        self.partial = self.output.with_suffix(".partial.mp4")
+        stem = recording_stem(self.started, name, app_id)
+        self.partial = folder / f"{stem}.{self.sink[-10:]}.partial.mp4"
 
     def run(self, *args):
         result = subprocess.run(args, **self.options, capture_output=True,
@@ -198,7 +259,9 @@ class Capture:
 
         mic = self.internal_mic()
         self.playback = self.run("pactl", "get-default-sink")
-        self.run("mkdir", "-p", "--", str(OUTPUT))
+        if self.folder == OUTPUT:
+            self.run("mkdir", "-p", "--", str(self.folder))
+        check_output_folder(self.folder)
         self.modules.append(self.run("pactl", "load-module", "module-null-sink",
                                      f"sink_name={self.sink}", "rate=48000", "channels=2"))
         self.sink_index = next(sink["index"] for sink in self.pulse("sinks") if sink["name"] == self.sink)
@@ -271,10 +334,17 @@ class Capture:
                     self.run("pactl", "unload-module", module)
                 except (OSError, RuntimeError, subprocess.SubprocessError):
                     decky.logger.warning("Could not unload audio module %s.", module)
-        if graceful and self.partial.is_file() and self.partial.stat().st_size > 0:
-            self.run("mv", "--", str(self.partial), str(self.output))
-            return self.output.name
-        return None
+        return graceful and self.partial.is_file() and self.partial.stat().st_size > 0
+
+    def finalize(self, year):
+        stem = recording_stem(self.started, self.name, self.app_id, year)
+        for number in range(1, 100):
+            suffix = "" if number == 1 else f" ({number})"
+            output = self.folder / f"{stem}{suffix}.mp4"
+            self.run("mv", "-n", "--", str(self.partial), str(output))
+            if not self.partial.exists():
+                return output.name
+        raise RuntimeError("Could not choose an unused filename. The partial recording was kept.")
 
 
 class Plugin:
@@ -286,6 +356,8 @@ class Plugin:
         self.games = {}
         self.current = None
         self.capture = None
+        self.year_task = None
+        self.release_years = {}
         self.attempted = None
         self.message = "Waiting for a game"
         self.last_file = None
@@ -314,9 +386,29 @@ class Plugin:
             "excluded": self.settings.get("excluded", {}),
             "current": self.current,
             "message": self.message,
-            "folder": str(OUTPUT),
+            "folder": str(self.output_folder),
+            "home": str(HOME),
             "lastFile": self.last_file,
         }
+
+    @property
+    def output_folder(self):
+        return Path(self.settings.get("output_folder", str(OUTPUT)))
+
+    async def list_recording_folders(self, path):
+        try:
+            return await asyncio.to_thread(inspect_folder, folder_path(path))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return {"error": "Could not open this folder. Choose another folder."}
+
+    async def set_output_folder(self, path):
+        try:
+            folder = folder_path(path)
+            await asyncio.to_thread(check_output_folder, folder)
+            self.save({**self.settings, "output_folder": str(folder)})
+            return await self.get_status()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return {"error": "Could not save this location. Choose a writable folder."}
 
     def save(self, new_settings):
         SETTINGS.parent.mkdir(parents=True, exist_ok=True)
@@ -352,9 +444,15 @@ class Plugin:
         if self.capture:
             capture, self.capture = self.capture, None
             self.message = "Finishing recording…"
+            year_task, self.year_task = self.year_task, None
             saved = await asyncio.to_thread(capture.stop)
+            year = self.release_years.get(capture.app_id)
+            if year_task:
+                year = await year_task
+                if year:
+                    self.release_years[capture.app_id] = year
             if saved:
-                self.last_file = saved
+                self.last_file = await asyncio.to_thread(capture.finalize, year)
 
     async def monitor(self):
         while not self.quitting:
@@ -394,6 +492,8 @@ class Plugin:
         elif self.attempted != allowed:
             self.attempted = allowed
             self.games = await asyncio.to_thread(installed_games)
-            self.capture = Capture(allowed, self.games.get(allowed, f"Steam App {allowed}"))
+            self.capture = Capture(allowed, self.games.get(allowed, f"Steam App {allowed}"), self.output_folder)
             await asyncio.to_thread(self.capture.start)
+            if allowed not in self.release_years:
+                self.year_task = asyncio.create_task(asyncio.to_thread(fetch_release_year, allowed))
             self.message = "Starting capture…"

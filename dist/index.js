@@ -53,15 +53,98 @@ function UpdatePanel({ update, check }) {
         : update ? `Version ${update.installed} is up to date.` : "Checking for updates…");
 
     return h(PanelSection, { title: "Update" },
-        h(PanelSectionRow, null, h("div", { role: "status" }, status)),
-        h(PanelSectionRow, null, h(ButtonItem, { disabled: checking, onClick: refresh },
+        h(PanelSectionRow, null, h(ButtonItem, { layout: "below", disabled: checking, onClick: refresh },
             checking ? "Checking for updates…" : "Check for updates")),
-        update?.available && h(PanelSectionRow, null, h(ButtonItem, { onClick: copyLink }, "Copy install URL")),
+        h(PanelSectionRow, null, h("div", { role: "status" }, status)),
+        update?.available && h(PanelSectionRow, null,
+            h(ButtonItem, { layout: "below", onClick: copyLink }, "Copy install URL")),
         update?.available && h(PanelSectionRow, null, h("div", null,
             "Use Install Plugin from URL in Decky Developer settings.",
             h("div", { style: { overflowWrap: "anywhere", userSelect: "text" } }, update.url),
             copyStatus && h("div", { role: "status" }, copyStatus)
         ))
+    );
+}
+
+const listRecordingFolders = callable("list_recording_folders");
+const setOutputFolder = callable("set_output_folder");
+
+function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
+    const [path, setPath] = SP_REACT.useState(initialFolder);
+    const [directory, setDirectory] = SP_REACT.useState(null);
+    const [loading, setLoading] = SP_REACT.useState(true);
+    const [saving, setSaving] = SP_REACT.useState(false);
+    const [error, showError] = SP_REACT.useState("");
+    const list = SP_REACT.useRef(null);
+
+    SP_REACT.useEffect(() => {
+        let active = true;
+        setLoading(true);
+        setDirectory(null);
+        showError("");
+        listRecordingFolders(path)
+            .then(result => {
+                if (!active) return;
+                if (result.error) showError(result.error);
+                else setDirectory(result);
+            })
+            .catch(() => { if (active) showError("Could not open this folder."); })
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+    }, [path]);
+
+    SP_REACT.useEffect(() => {
+        if (!loading) list.current?.querySelector("button")?.focus();
+    }, [loading]);
+
+    async function selectFolder() {
+        setSaving(true);
+        showError("");
+        try {
+            const result = await setOutputFolder(directory.path);
+            if (result.error) showError(result.error);
+            else {
+                onSelect(result);
+                closeModal();
+            }
+        } catch {
+            showError("Could not save the recording folder.");
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    const folderButton = (label, target) => h(DFL.DialogButton, {
+        key: target === home && label === "Home" ? "home" : target,
+        disabled: saving,
+        onClick: () => setPath(target),
+    }, label);
+
+    return h(DFL.ModalRoot, { closeModal, onCancel: closeModal, bDisableBackgroundDismiss: true },
+        h(DFL.DialogBody, null,
+            h("div", { style: { overflowWrap: "anywhere", marginBottom: "12px" } }, path),
+            loading && h("div", { role: "status" }, "Loading folders…"),
+            error && h("div", { role: "status" }, error),
+            h(DFL.DialogControlsSection, null,
+                h(DFL.Focusable, {
+                    ref: list, "flow-children": "column",
+                    style: { display: "flex", flexDirection: "column", gap: "4px" },
+                },
+                    folderButton("Home", home),
+                    directory?.parent && folderButton(".. (Parent folder)", directory.parent),
+                    ...((directory?.folders ?? []).map(folder => folderButton(folder.name, folder.path)))
+                )
+            )
+        ),
+        h(DFL.DialogFooter, null,
+            h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "8px" } },
+                h(DFL.DialogButton, { onClick: closeModal }, "Cancel"),
+                h(DFL.DialogButton, {
+                    disabled: loading || saving || directory?.path !== path,
+                    onClick: selectFolder,
+                }, saving ? "Saving…" : "Select folder")
+            )
+        )
     );
 }
 
@@ -111,6 +194,20 @@ function Content() {
         }
     }
 
+    function openFolderPicker() {
+        let modal;
+        const closeModal = () => modal?.Close();
+        modal = DFL.showModal(h(RecordingFolderPicker, {
+            initialFolder: status.folder,
+            home: status.home,
+            onSelect: next => {
+                revision.current++;
+                showStatus(next);
+            },
+            closeModal,
+        }), window, { strTitle: "Select recording folder", fnOnClose: closeModal });
+    }
+
     const excluded = status?.excluded ?? {};
     const options = Object.entries(games)
         .filter(([id]) => !(id in excluded))
@@ -131,6 +228,8 @@ function Content() {
             }), "toggle"),
             detail(status?.message ?? "Loading…", "status"),
             status?.folder && detail(status.folder, "folder"),
+            row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openFolderPicker },
+                "Select recording folder"), "choose-folder"),
             status?.lastFile && detail("Last saved · " + status.lastFile, "last"),
             error && detail(error, "error")
         ),
