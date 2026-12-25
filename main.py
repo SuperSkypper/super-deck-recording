@@ -148,6 +148,21 @@ def prepare_output_folder(path):
     check_output_folder(path)
 
 
+def create_child_folder(parent, name):
+    if not isinstance(name, str):
+        raise ValueError("Enter a folder name.")
+    name = name.strip()
+    if not name or name in (".", "..") or any(ord(char) < 32 or char in "/\\" for char in name):
+        raise ValueError("Enter a folder name without slashes.")
+    path = parent / name
+    result = subprocess.run(["mkdir", "--", str(path)], **deck_user(), capture_output=True, timeout=5)
+    if result.returncode:
+        if path.exists() or path.is_symlink():
+            raise ValueError("A file or folder with that name already exists.")
+        raise RuntimeError("Could not create the folder. Check that this location is writable.")
+    return str(path)
+
+
 def check_latest_release():
     installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
     request = Request(LATEST_RELEASE_API, headers={
@@ -223,7 +238,7 @@ def encoder_command(device, monitor, mic, output, audio_label="Game", replay=Fal
         "-c:a", "aac", "-b:a", "160k", "-shortest",
         "-metadata:s:a:0", f"handler_name={audio_label} + microphone",
         "-metadata:s:a:1", f"handler_name={audio_label}",
-        "-metadata:s:a:2", "handler_name=Steam Deck microphone",
+        "-metadata:s:a:2", "handler_name=Microphone",
         "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
         "-movflags", FRAGMENT_FLAGS if replay else "+hybrid_fragmented" + FRAGMENT_FLAGS,
         *(["-flush_packets", "1"] if replay else []),
@@ -516,18 +531,11 @@ class Capture:
                     continue  # The game can close a stream while we are moving it.
                 self.moved[index] = (stream["sink"], props.get("application.process.id"))
 
-    def internal_mic(self):
-        for source in self.pulse("sources"):
-            name = source["name"]
-            port = source.get("active_port")
-            if isinstance(port, dict):
-                port = port.get("name")
-            if name.endswith(".monitor"):
-                continue
-            if port == "analog-input-internal-mic" or (port and
-                    ("internal-mic" in port.lower() or "digital-mic" in port.lower())):
-                return name
-        raise RuntimeError("Select the Steam Deck internal microphone in Steam audio settings.")
+    def microphone_source(self):
+        default = self.run("pactl", "get-default-source")
+        if not default or default.endswith(".monitor"):
+            raise RuntimeError("No microphone input is selected in Steam audio settings.")
+        return default
 
     def monitor_source(self, sink_name):
         sink = next((item for item in self.pulse("sinks") if item.get("name") == sink_name), {})
@@ -566,7 +574,7 @@ class Capture:
         if not device:
             raise RuntimeError("The AMD GPU render device is unavailable.")
 
-        mic = self.internal_mic()
+        mic = self.microphone_source()
         self.playback = self.run("pactl", "get-default-sink")
         if self.replay is None:
             if self.folder == OUTPUT:
@@ -831,6 +839,18 @@ class Plugin:
         except (OSError, ValueError, RuntimeError) as error:
             decky.logger.warning("Could not list recording folders: %s", error)
             return {"success": False, "error": "Could not open this folder. Choose another folder."}
+
+    async def create_recording_folder(self, request):
+        try:
+            if not isinstance(request, dict):
+                raise ValueError("Choose a parent folder and enter a folder name.")
+            parent = folder_path(request.get("parent"))
+            path = await asyncio.to_thread(create_child_folder, parent, request.get("name"))
+            return {"path": path}
+        except (ValueError, RuntimeError) as error:
+            return {"error": str(error)}
+        except (OSError, subprocess.SubprocessError):
+            return {"error": "Could not create the folder. Check that this location is writable."}
 
     async def set_output_folder(self, path):
         try:

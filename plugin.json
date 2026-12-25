@@ -1,7 +1,7 @@
 {
   "name": "Super Deck Recorder",
   "author": "@SuperSkypper",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Automatically records Steam Deck gameplay with hardware video encoding and three audio tracks.",
   "api_version": 2,
   "flags": ["_root"]

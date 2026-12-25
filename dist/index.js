@@ -97,6 +97,7 @@ function UpdatePanel({ update, check }) {
 
 const listRecordingFolders = callable("list_recording_folders");
 const setOutputFolder = callable("set_output_folder");
+const createRecordingFolder = callable("create_recording_folder");
 
 // Icon shapes from the Super Deck Logs folder picker.
 function folderIcon(viewBox, path) {
@@ -131,17 +132,24 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     const [saving, setSaving] = SP_REACT.useState(false);
     const [saveError, setSaveError] = SP_REACT.useState("");
     const [listError, setListError] = SP_REACT.useState("");
+    const [newFolderName, setNewFolderName] = SP_REACT.useState(null);
+    const nameField = SP_REACT.useRef(null);
+    const creating = newFolderName !== null;
     SP_REACT.useEffect(() => {
         setCurrentPath(startPath);
         loadDirectories(startPath);
     }, [startPath]);
     // After loading finishes, focus the first button in the list
     SP_REACT.useEffect(() => {
-        if (!loading && listRef.current) {
+        if (!loading && !creating && listRef.current) {
             const firstButton = listRef.current.querySelector("button");
             firstButton?.focus();
         }
-    }, [loading]);
+    }, [loading, creating]);
+    SP_REACT.useEffect(() => {
+        if (creating) nameField.current?.querySelector("input")?.focus();
+    }, [creating]);
+
     const loadDirectories = async (path) => {
         setSaveError("");
         setListError("");
@@ -162,6 +170,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     };
     const listItems = parentPath ? ["..", ...directories] : directories;
     const handleSelectItem = (item) => {
+        if (saving || creating) return;
         if (item === "..") {
             handleGoUp();
         }
@@ -198,44 +207,102 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
         setCurrentPath(home);
         loadDirectories(home);
     };
-    return (h(DFL.ModalRoot, { onCancel: closeModal, closeModal: closeModal, bDisableBackgroundDismiss: true },
+    async function handleCreateFolder() {
+        setSaveError("");
+        if (!creating) {
+            setNewFolderName("");
+            return;
+        }
+        setSaving(true);
+        try {
+            const result = await createRecordingFolder({ parent: currentPath, name: newFolderName });
+            if (result.error) {
+                setSaveError(result.error);
+                return;
+            }
+            setNewFolderName(null);
+            setCurrentPath(result.path);
+            await loadDirectories(result.path);
+        } catch {
+            setSaveError("Could not create the folder.");
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    function handleCancel() {
+        if (saving) return;
+        if (creating) {
+            setNewFolderName(null);
+            setSaveError("");
+        } else {
+            closeModal();
+        }
+    }
+
+    const actionStyle = { minWidth: 0, padding: "8px 12px", fontSize: "13px", whiteSpace: "nowrap" };
+    return h(DFL.ModalRoot, { onCancel: handleCancel, closeModal, bDisableBackgroundDismiss: true },
         h(DFL.DialogBody, null,
-            h("div", { style: {
-                    padding: "10px 12px",
-                    borderRadius: "4px",
-                    wordBreak: "break-all",
-                    fontSize: "13px",
-                    marginBottom: "12px",
+            h("div", {
+                title: currentPath,
+                style: {
+                    padding: "10px 12px", borderRadius: "4px", overflow: "hidden",
+                    textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13px", marginBottom: "12px",
                     background: "var(--gpColor-Grey-7, rgba(255,255,255,0.05))",
                     color: "var(--gpColor-Grey-2, #ccc)",
-                } },
-                currentPath),
-            h(DFL.DialogControlsSection, null, loading ? (h("div", { style: { textAlign: "center", padding: "40px", color: "var(--gpColor-Grey-3, #aaa)" } }, "Loading...")) : (
-            // flow-children="column" enables D-Pad up/down navigation between list items
-            h(DFL.Focusable, { ref: listRef, "flow-children": "column", style: { display: "flex", flexDirection: "column" } },
-                h(DFL.DialogButton, { style: {
-                        width: "100%",
-                        marginBottom: "4px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "10px",
-                        fontSize: "14px",
-                        padding: "12px 14px",
-                    }, onClick: handleGoHome },
-                    h(FaHome, { size: 14 }),
-                    "Home"),
-                ...listItems.map(item => h(DirectoryItem, { key: item, item, onSelect: handleSelectItem })),
-                listError
-                    ? h("div", { role: "status", style: { padding: "20px", textAlign: "center" } }, listError)
-                    : listItems.length === 0 && h("div", {
-                        style: { padding: "20px", color: "var(--gpColor-Grey-3, #aaa)", fontSize: "14px", textAlign: "center" },
-                    }, "No subdirectories found")))),
-            h("div", { style: { fontSize: "12px", color: "var(--gpColor-Grey-4, #666)", marginTop: "8px", textAlign: "center" } }, "Use D-Pad to navigate · (A) to open/select · (B) to cancel"),
-            saveError && h("div", { role: "alert" }, saveError)),
+                },
+            }, currentPath),
+            h(DFL.DialogControlsSection, null,
+                h(DFL.Focusable, { "flow-children": "column" },
+                    creating && h("div", { ref: nameField },
+                        h(DFL.TextField, {
+                            label: "Folder Name", value: newFolderName, disabled: saving,
+                            onChange: event => setNewFolderName(event.target.value),
+                        })),
+                    h("div", { style: { maxHeight: "min(290px, 40vh)", overflowY: "auto", paddingRight: "6px" } },
+                        loading ? h("div", { role: "status", style: { textAlign: "center", padding: "40px" } }, "Loading…")
+                            : h(DFL.Focusable, {
+                                ref: listRef, "flow-children": "column",
+                                style: { display: "flex", flexDirection: "column" },
+                            },
+                                !creating && h(DFL.DialogButton, {
+                                    style: {
+                                        width: "100%", marginBottom: "4px", display: "flex",
+                                        alignItems: "center", gap: "10px", fontSize: "14px", padding: "12px 14px",
+                                    },
+                                    disabled: saving, onClick: handleGoHome,
+                                }, h(FaHome, { size: 14 }), "Home"),
+                                ...(!creating ? listItems.map(item => h(DirectoryItem, {
+                                    key: item, item, onSelect: handleSelectItem,
+                                })) : []),
+                                listError
+                                    ? h("div", { role: "status", style: { padding: "20px", textAlign: "center" } }, listError)
+                                    : !creating && listItems.length === 0 && h("div", {
+                                        style: { padding: "20px", color: "var(--gpColor-Grey-3, #aaa)", fontSize: "14px", textAlign: "center" },
+                                    }, "No subdirectories found")
+                            )
+                    )
+                )
+            ),
+            saveError && h("div", { role: "alert" }, saveError)
+        ),
         h(DFL.DialogFooter, null,
-            h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "8px", justifyContent: "flex-end", padding: "0 4px" } },
-                h(DFL.DialogButton, { onClick: closeModal, style: { minWidth: 0, width: "100px", padding: "8px 12px", fontSize: "13px" } }, "Cancel"),
-                h(DFL.DialogButton, { onClick: handleSelectCurrent, disabled: loading || saving, style: { minWidth: 0, width: "100px", padding: "8px 12px", fontSize: "13px" } }, "Select")))));
+            h(DFL.Focusable, {
+                "flow-children": "row",
+                style: { display: "flex", gap: "8px", justifyContent: "flex-end", padding: "0 4px" },
+            },
+                h(DFL.DialogButton, { onClick: handleCancel, disabled: saving, style: actionStyle }, "Cancel"),
+                h(DFL.DialogButton, {
+                    onClick: handleSelectCurrent, disabled: loading || saving || creating, style: actionStyle,
+                }, "Select"),
+                h(DFL.DialogButton, {
+                    onClick: handleCreateFolder,
+                    disabled: loading || saving || Boolean(listError) || (creating && !newFolderName.trim()),
+                    style: actionStyle,
+                }, "Create Folder")
+            )
+        )
+    );
 };
 // Steam's EAppType_Game. Shortcuts, applications, tools and runtimes have other types.
 const STEAM_GAME_TYPE = 1;
@@ -583,12 +650,12 @@ function Content() {
                 disabled: busy || !status,
                 onChange: enabled => update(() => setEnabled(enabled)),
             }), "toggle"),
-            row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openExcludedGames },
+            status?.enabled && row(h(ButtonItem, { layout: "below", onClick: openExcludedGames },
                 "Manage Excluded Games"), "manage-exclusions")
         ),
-        h(PanelSection, null,
+        h(PanelSection, { title: "Replay Buffer" },
             row(h(ToggleField, {
-                label: "Replay Buffer",
+                label: "Enabled",
                 checked: replayAction ?? replaying,
                 disabled: busy || replayAction !== null || recording || !status || status.legacyInstalled,
                 onChange: changeReplayBuffer,
@@ -597,10 +664,7 @@ function Content() {
                 layout: "below", label: "Replay Buffer Duration", disabled: busy || !status,
                 onClick: () => openDurationPicker(true),
             }, status ? durationLabel(status.replayDuration) : "Loading…"), "replay-duration"),
-            status && detail(
-                `Keeps up to ${durationLabel(status.replayDuration).toLowerCase()} or ${status.replayMemoryMiB} MiB in RAM. Only saved clips are written to your recording folder.`,
-                "replay-description",
-            ),
+            detail("Keeps recent footage in RAM. Only saved clips go to disk.", "replay-description"),
             replayMessage && detail(replayMessage, "replay-status"),
             replaying && saveClipButton(),
             replaying && status?.lastClip && detail("Last Clip · " + status.lastClip, "last-clip"),

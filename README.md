@@ -8,15 +8,15 @@ Em **Manual Recording**, use **Start Record** para iniciar uma gravação manual
 
 A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
 
-Gravações manuais, gravações automáticas e clipes salvos pelo Replay Buffer usam a pasta selecionada em **Recording Folder**. A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, abra **Recording Folder** no topo do painel. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
+Gravações manuais, gravações automáticas e clipes salvos pelo Replay Buffer usam a pasta selecionada em **Recording Folder**. A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, abra **Recording Folder** no topo do painel. Use **Create Folder** para criar uma subpasta no diretório aberto e **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
 
 Os nomes seguem o mesmo formato do Super Deck Logs. Exemplo: `{261225-143052} Hades (2020) {SD}.mp4`. A data e a hora são as do início da captura. Quando a Steam não informa o ano, a gravação é salva sem esse campo.
 
 As três faixas de áudio são, em ordem:
 
-1. Jogo e microfone interno, mixados. Faixa padrão.
+1. Jogo e microfone, mixados. Faixa padrão.
 2. Áudio do jogo.
-3. Microfone interno do Steam Deck.
+3. Microfone selecionado como entrada padrão no SteamOS.
 
 A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar ao App ID pelo processo de áudio. O jogo continua audível pelo dispositivo de saída que estava ativo no início da gravação. Um jogo cujo servidor de áudio não expõe essa associação pode ficar sem áudio na faixa 2.
 
@@ -26,9 +26,9 @@ Enquanto uma gravação manual ou automática estiver em andamento, use **Save C
 
 ## Replay Buffer na RAM
 
-O Replay Buffer funciona mesmo com **Auto Recording** desligado. Ative o toggle **Replay Buffer** para acumular fragmentos na RAM. Em **Replay Buffer Duration**, escolha 30 segundos, 1, 2, 5 ou 10 minutos, ou informe um valor de 2 a 600 segundos. O padrão é 5 minutos. A retenção também tem um limite de memória que varia de 256 MiB a 1 GiB conforme a duração escolhida. Os fragmentos mais antigos são descartados ao atingir um dos limites, então o tempo disponível pode ser menor em jogos com bitrate alto.
+O Replay Buffer funciona mesmo com **Auto Recording** desligado. Na seção **Replay Buffer**, ative **Enabled** para acumular fragmentos na RAM. Em **Replay Buffer Duration**, escolha 30 segundos, 1, 2, 5 ou 10 minutos, ou informe um valor de 2 a 600 segundos. O padrão é 5 minutos. A retenção também tem um limite de memória que varia de 256 MiB a 1 GiB conforme a duração escolhida. Os fragmentos mais antigos são descartados ao atingir um dos limites, então o tempo disponível pode ser menor em jogos com bitrate alto.
 
-Use **Save Clip** para salvar um MP4 com as três faixas. Desativar **Replay Buffer** descarta os trechos que ficaram na RAM. A gravação normal e o Replay Buffer usam o mesmo encoder da GPU em modos separados. Encerre o modo em uso para iniciar o outro.
+Use **Save Clip** para salvar um MP4 com as três faixas. Desativar o toggle descarta os trechos que ficaram na RAM. A gravação normal e o Replay Buffer usam o mesmo encoder da GPU em modos separados. Encerre o modo em uso para iniciar o outro.
 
 ## Instalação e teste no Deck
 
@@ -40,7 +40,7 @@ No painel **Update**, o plugin verifica o release estável mais recente e avisa 
 
 - Requisitos no SteamOS: Decky Loader, Gaming Mode, PipeWire com compatibilidade PulseAudio (`pw-dump` e `pactl`), GStreamer com `pipewiresrc` e `y4menc`, e FFmpeg com entrada PulseAudio, encoder `h264_vaapi` e suporte a `hybrid_fragmented` no muxer MP4. O ZIP inclui o plugin. Esses componentes precisam estar disponíveis no SteamOS.
 - Confirme os elementos com `gst-inspect-1.0 pipewiresrc` e `gst-inspect-1.0 y4menc`. Confira `h264_vaapi` em `ffmpeg -encoders` e `hybrid_fragmented` em `ffmpeg -h muxer=mp4`.
-- Selecione o microfone interno em **Settings → Audio**. Instale o ZIP em **Decky → Settings → Developer → Install Plugin from ZIP**.
+- Selecione o microfone que você quer usar como entrada padrão em **Settings → Audio**. Instale o ZIP em **Decky → Settings → Developer → Install Plugin from ZIP**.
 - Abra um jogo, fale no microfone e feche o jogo. Abra o MP4 e confira o vídeo e as três faixas. Adicione o jogo à lista de exclusão e abra-o novamente para confirmar que nenhuma gravação é iniciada.
 - Se o painel mostrar um erro de captura, consulte `capture.log` no diretório de logs do plugin.
 
