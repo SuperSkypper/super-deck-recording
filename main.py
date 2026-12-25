@@ -120,6 +120,12 @@ def check_output_folder(path):
         raise RuntimeError("Choose a folder the Steam Deck user can write to.")
 
 
+def prepare_output_folder(path):
+    subprocess.run(["mkdir", "-p", "--", str(path)], **deck_user(), capture_output=True,
+                   check=True, timeout=5)
+    check_output_folder(path)
+
+
 def check_latest_release():
     installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
     request = Request(LATEST_RELEASE_API, headers={
@@ -403,11 +409,11 @@ class Plugin:
     async def set_output_folder(self, path):
         try:
             folder = folder_path(path)
-            await asyncio.to_thread(check_output_folder, folder)
+            await asyncio.to_thread(prepare_output_folder, folder)
             self.save({**self.settings, "output_folder": str(folder)})
             return await self.get_status()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            return {"error": "Could not save this location. Choose a writable folder."}
+            return {"error": "Could not create or save this folder. Choose a writable location."}
 
     def save(self, new_settings):
         SETTINGS.parent.mkdir(parents=True, exist_ok=True)

@@ -93,44 +93,61 @@ function UpdatePanel({ update, check }) {
 const listRecordingFolders = callable("list_recording_folders");
 const setOutputFolder = callable("set_output_folder");
 
-function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
-    const [path, setPath] = SP_REACT.useState(initialFolder);
+// Folder navigation and popup layout follow Super Deck Logs.
+const directoryButtonStyle = {
+    width: "100%", marginBottom: "4px", display: "flex", alignItems: "center",
+    gap: "10px", fontSize: "14px", padding: "12px 14px",
+};
+const folderActionStyle = { minWidth: 0, width: "120px", padding: "8px 12px", fontSize: "13px" };
+
+function RecordingFolderPicker({ startPath, home, onSelect, closeModal }) {
+    const [currentPath, setCurrentPath] = SP_REACT.useState(startPath);
     const [directory, setDirectory] = SP_REACT.useState(null);
     const [loading, setLoading] = SP_REACT.useState(true);
     const [saving, setSaving] = SP_REACT.useState(false);
     const [error, showError] = SP_REACT.useState("");
-    const list = SP_REACT.useRef(null);
+    const [newName, setNewName] = SP_REACT.useState(null);
+    const listRef = SP_REACT.useRef(null);
 
     SP_REACT.useEffect(() => {
         let active = true;
         setLoading(true);
         setDirectory(null);
         showError("");
-        listRecordingFolders(path)
+        setNewName(null);
+        listRecordingFolders(currentPath)
             .then(result => {
-                if (!active) return;
-                if (result.error) showError(result.error);
-                else setDirectory(result);
+                if (active && !result.error) setDirectory(result);
             })
-            .catch(() => { if (active) showError("Could not open this folder."); })
+            .catch(() => {
+                if (active) showError("Could not list folders.");
+            })
             .finally(() => { if (active) setLoading(false); });
         return () => { active = false; };
-    }, [path]);
+    }, [currentPath]);
 
     SP_REACT.useEffect(() => {
-        if (!loading) list.current?.querySelector("button")?.focus();
+        if (!loading) listRef.current?.querySelector("button")?.focus();
     }, [loading]);
 
-    async function selectFolder() {
+    async function handleSelectCurrent() {
+        const name = newName?.trim();
+        if (newName !== null && (!name || name === "." || name === ".." || /[\x00-\x1f/\\]/.test(name))) {
+            showError("Enter a valid folder name.");
+            return;
+        }
+
+        const path = name ? currentPath.replace(/\/$/, "") + "/" + name : currentPath;
         setSaving(true);
         showError("");
         try {
-            const result = await setOutputFolder(directory.path);
-            if (result.error) showError(result.error);
-            else {
-                onSelect(result);
-                closeModal();
+            const result = await setOutputFolder(path);
+            if (result.error) {
+                showError(result.error);
+                return;
             }
+            onSelect(result);
+            closeModal();
         } catch {
             showError("Could not save the recording folder.");
         } finally {
@@ -138,34 +155,52 @@ function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
         }
     }
 
-    const folderButton = (label, target) => h(DFL.DialogButton, {
-        key: target === home && label === "Home" ? "home" : target,
-        disabled: saving,
-        onClick: () => setPath(target),
-    }, label);
+    const directoryButton = (key, icon, label, onClick) => h(DFL.DialogButton, {
+        key, onClick, disabled: saving, style: directoryButtonStyle,
+    }, h("span", { "aria-hidden": "true" }, icon), label);
 
-    return h(DFL.ModalRoot, { closeModal, onCancel: closeModal, bDisableBackgroundDismiss: true },
+    return h(DFL.ModalRoot, { onCancel: closeModal, closeModal, bDisableBackgroundDismiss: true },
         h(DFL.DialogBody, null,
-            h("div", { style: { overflowWrap: "anywhere", marginBottom: "12px" } }, path),
-            loading && h("div", { role: "status" }, "Loading folders…"),
-            error && h("div", { role: "status" }, error),
+            h("div", { style: {
+                padding: "10px 12px", borderRadius: "4px", wordBreak: "break-all",
+                fontSize: "13px", marginBottom: "12px",
+                background: "var(--gpColor-Grey-7, rgba(255,255,255,0.05))",
+                color: "var(--gpColor-Grey-2, #ccc)",
+            } }, currentPath),
             h(DFL.DialogControlsSection, null,
-                h(DFL.Focusable, {
-                    ref: list, "flow-children": "column",
-                    style: { display: "flex", flexDirection: "column", gap: "4px" },
-                },
-                    folderButton("Home", home),
-                    directory?.parent && folderButton(".. (Parent Folder)", directory.parent),
-                    ...((directory?.folders ?? []).map(folder => folderButton(folder.name, folder.path)))
-                )
-            )
+                loading
+                    ? h("div", { role: "status", style: { textAlign: "center", padding: "40px" } }, "Loading folders…")
+                    : h(DFL.Focusable, {
+                        ref: listRef, "flow-children": "column",
+                        style: { display: "flex", flexDirection: "column" },
+                    },
+                        directoryButton("home", "⌂", "Home", () => setCurrentPath(home)),
+                        directory?.parent && directoryButton("parent", "‹", "Parent Folder",
+                            () => setCurrentPath(directory.parent)),
+                        ...(directory?.folders ?? []).map(folder => directoryButton(
+                            folder.path, "📁", folder.name, () => setCurrentPath(folder.path))),
+                        directory && directory.folders.length === 0 &&
+                            h("div", { style: { padding: "12px" } }, "No subdirectories found."),
+                        !directory && h("div", { style: { padding: "12px" } },
+                            "This folder could not be opened. Select it to create it if it is missing."),
+                        directoryButton("new", "+", "New Folder", () => setNewName("")),
+                        newName !== null && h(DFL.TextField, {
+                            label: "Folder Name", value: newName, disabled: saving,
+                            onChange: event => setNewName(event.target.value),
+                        })
+                    )
+            ),
+            error && h("div", { role: "status" }, error),
+            h("div", { style: { fontSize: "12px", textAlign: "center", marginTop: "8px" } },
+                "Use the D-pad to navigate, A to open or select, and B to cancel.")
         ),
         h(DFL.DialogFooter, null,
-            h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "8px" } },
-                h(DFL.DialogButton, { onClick: closeModal }, "Cancel"),
+            h(DFL.Focusable, {
+                "flow-children": "row", style: { display: "flex", gap: "8px", justifyContent: "flex-end" },
+            },
+                h(DFL.DialogButton, { onClick: closeModal, style: folderActionStyle }, "Cancel"),
                 h(DFL.DialogButton, {
-                    disabled: loading || saving || directory?.path !== path,
-                    onClick: selectFolder,
+                    disabled: loading || saving, onClick: handleSelectCurrent, style: folderActionStyle,
                 }, saving ? "Saving…" : "Select Folder")
             )
         )
@@ -222,14 +257,20 @@ function Content() {
         let modal;
         const closeModal = () => modal?.Close();
         modal = DFL.showModal(h(RecordingFolderPicker, {
-            initialFolder: status.folder,
+            startPath: status.folder,
             home: status.home,
             onSelect: next => {
                 revision.current++;
                 showStatus(next);
             },
             closeModal,
-        }), window, { strTitle: "Select Recording Folder", fnOnClose: closeModal });
+        }), window, {
+            strTitle: "Select Recording Folder",
+            bHideMainWindowForPopouts: true,
+            popupWidth: 700,
+            popupHeight: 650,
+            fnOnClose: closeModal,
+        });
     }
 
     const excluded = status?.excluded ?? {};
