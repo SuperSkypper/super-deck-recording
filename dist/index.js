@@ -20,7 +20,7 @@ const h = SP_REACT.createElement;
 const { ButtonItem, PanelSection, PanelSectionRow, ToggleField } = DFL;
 const getStatus = callable("get_status");
 const startManualRecording = callable("start_manual_recording");
-const startReplayBuffer = callable("start_replay_buffer");
+const setReplayEnabled = callable("set_replay_enabled");
 const setReplayDuration = callable("set_replay_duration");
 const stopRecording = callable("stop_recording");
 const saveRecordingClip = callable("save_recording_clip");
@@ -416,6 +416,8 @@ function Content() {
     const [status, showStatus] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState(false);
     const [error, showError] = SP_REACT.useState("");
+    const [replayAction, setReplayAction] = SP_REACT.useState(null);
+    const [replayActionError, setReplayActionError] = SP_REACT.useState("");
     const revision = SP_REACT.useRef(0);
 
     SP_REACT.useEffect(() => {
@@ -450,6 +452,22 @@ function Content() {
         } finally {
             revision.current++;
             setBusy(false);
+        }
+    }
+
+    async function changeReplayBuffer(enabled) {
+        revision.current++;
+        setReplayAction(enabled);
+        setReplayActionError("");
+        try {
+            const next = await setReplayEnabled(enabled);
+            showStatus(next);
+            if (next.actionError) setReplayActionError(next.actionError);
+        } catch {
+            setReplayActionError(enabled ? "Could not start the replay buffer." : "Could not stop the replay buffer.");
+        } finally {
+            revision.current++;
+            setReplayAction(null);
         }
     }
 
@@ -519,10 +537,14 @@ function Content() {
     const replaying = status?.replayBuffer ?? false;
     const recording = Boolean(status?.recording && !replaying);
     const saveClipButton = () => row(h(ButtonItem, {
-        layout: "below", disabled: busy || status.clipping, onClick: () => openDurationPicker(false),
+        layout: "below", disabled: busy || status.clipping || status.switching,
+        onClick: () => openDurationPicker(false),
     }, "Save Clip"), "save-clip");
 
     const recordingError = error || status?.captureError;
+    const replayError = replayActionError || status?.replayError;
+    const replayMessage = replayAction === true ? "Starting replay buffer…" :
+        replayAction === false ? "Stopping replay buffer…" : replaying ? status.message : "";
 
     return h(SP_REACT.Fragment, null,
         h(PanelSection, null,
@@ -541,7 +563,7 @@ function Content() {
         ),
         h(PanelSection, { title: "Manual Recording" },
             row(h(DFL.DialogButton, {
-                disabled: busy || replaying || !status || status.legacyInstalled,
+                disabled: busy || replayAction !== null || replaying || !status || status.switching || status.legacyInstalled,
                 style: recording
                     ? { width: "100%", backgroundColor: "#b32739", color: "#fff" }
                     : { width: "100%" },
@@ -564,7 +586,13 @@ function Content() {
             row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openExcludedGames },
                 "Manage Excluded Games"), "manage-exclusions")
         ),
-        h(PanelSection, { title: "Replay Buffer" },
+        h(PanelSection, null,
+            row(h(ToggleField, {
+                label: "Replay Buffer",
+                checked: replayAction ?? replaying,
+                disabled: busy || replayAction !== null || recording || !status || status.legacyInstalled,
+                onChange: changeReplayBuffer,
+            }), "replay-buffer"),
             row(h(ButtonItem, {
                 layout: "below", label: "Replay Buffer Duration", disabled: busy || !status,
                 onClick: () => openDurationPicker(true),
@@ -573,14 +601,10 @@ function Content() {
                 `Keeps up to ${durationLabel(status.replayDuration).toLowerCase()} or ${status.replayMemoryMiB} MiB in RAM. Only saved clips are written to your recording folder.`,
                 "replay-description",
             ),
-            row(h(ButtonItem, {
-                layout: "below", disabled: busy || recording || !status || status.legacyInstalled,
-                onClick: () => update(replaying ? stopRecording : startReplayBuffer),
-            }, replaying ? "Stop Replay Buffer" : "Start Replay Buffer"), "replay-buffer"),
+            replayMessage && detail(replayMessage, "replay-status"),
             replaying && saveClipButton(),
-            replaying && status?.message && detail(status.message, "replay-status"),
             replaying && status?.lastClip && detail("Last Clip · " + status.lastClip, "last-clip"),
-            replaying && recordingError && detail(recordingError, "replay-error")
+            replayError && detail(replayError, "replay-error")
         )
     );
 }

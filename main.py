@@ -98,16 +98,20 @@ def recording_stem(started, name, app_id, year=None):
 def deck_user():
     account = pwd.getpwuid(HOME.stat().st_uid)
     runtime = f"/run/user/{account.pw_uid}"
-    return {
-        "user": account.pw_uid,
-        "group": account.pw_gid,
-        "extra_groups": os.getgrouplist(account.pw_name, account.pw_gid),
+    options = {
         "env": {
             "HOME": str(HOME), "USER": account.pw_name, "PATH": "/usr/bin:/bin",
             "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
         },
         "cwd": str(HOME),
     }
+    effective_uid = os.geteuid()
+    if effective_uid == 0 and account.pw_uid != 0:
+        options.update(user=account.pw_uid, group=account.pw_gid,
+                       extra_groups=os.getgrouplist(account.pw_name, account.pw_gid))
+    elif effective_uid != account.pw_uid:
+        raise RuntimeError("Capture must run as the Steam Deck session user.")
+    return options
 
 
 def folder_path(path):
@@ -527,10 +531,19 @@ class Capture:
 
     def monitor_source(self, sink_name):
         sink = next((item for item in self.pulse("sinks") if item.get("name") == sink_name), {})
-        monitor = sink.get("monitor_source")
-        if not isinstance(monitor, str) or not monitor:
-            raise RuntimeError("The playback device has no audio monitor.")
-        return monitor
+        monitor = sink.get("monitor_source_name") or sink.get("monitor_source")
+        if isinstance(monitor, str) and monitor and not monitor.isdecimal():
+            return monitor
+        # pactl can identify the monitor by index. FFmpeg's PulseAudio input needs its name.
+        sink_index = sink.get("index")
+        for source in self.pulse("sources"):
+            source_index = source.get("index")
+            if (monitor is not None and source_index is not None and str(source_index) == str(monitor)) or (
+                source.get("monitor_source") == sink_name or
+                (sink_index is not None and str(source.get("monitor_of_sink")) == str(sink_index))
+            ):
+                return source["name"]
+        raise RuntimeError("The Steam Deck audio output has no capture monitor.")
 
     def start(self):
         if self.replay is None:
@@ -541,11 +554,13 @@ class Capture:
         if not any(node.get("info", {}).get("props", {}).get("node.name") == "gamescope"
                    for node in graph if node.get("type") == "PipeWire:Interface:Node"):
             raise RuntimeError("Gamescope capture is unavailable. Switch to Gaming Mode.")
-        for element in ("pipewiresrc", "y4menc"):
-            try:
-                self.run("gst-inspect-1.0", element)
-            except (OSError, RuntimeError) as error:
-                raise RuntimeError(f"Required GStreamer element is unavailable: {element}.") from error
+        try:
+            pipewire_properties = self.run("gst-inspect-1.0", "pipewiresrc")
+            self.run("gst-inspect-1.0", "y4menc")
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"GStreamer capture is unavailable: {error}") from error
+        # A static Steam menu doesn't produce frames at the same rate as a game.
+        keepalive = ["keepalive-time=200"] if self.app_id is None and "keepalive-time" in pipewire_properties else []
         device = next((str(node) for node in sorted(Path("/dev/dri").glob("renderD*"))
                        if (Path("/sys/class/drm") / node.name / "device/vendor").read_text().strip() == "0x1002"), None)
         if not device:
@@ -575,7 +590,7 @@ class Capture:
         with LOG.open("wb") as log:
             self.video = subprocess.Popen(
                 ["gst-launch-1.0", "-q", "pipewiresrc", "target-object=gamescope",
-                 "do-timestamp=true", "!", "queue", "!", "videoconvert", "!", "videorate",
+                 "do-timestamp=true", *keepalive, "!", "queue", "!", "videoconvert", "!", "videorate",
                  "!", "video/x-raw,format=I420,framerate=60/1", "!", "y4menc", "!",
                  "fdsink", "fd=1", "sync=false"],
                 **self.options, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
@@ -597,10 +612,11 @@ class Capture:
         self.started_at = time.monotonic()
 
     def status(self):
+        ready = self.replay.status() if self.replay is not None else False
         if self.encoder.poll() is not None or self.video.poll() is not None:
-            return "Capture stopped unexpectedly. See capture.log for GPU/PipeWire details."
+            failed = "Gamescope capture" if self.video.poll() is not None else "FFmpeg encoder"
+            raise RuntimeError(f"{failed} stopped unexpectedly. See capture.log for details.")
         if self.replay is not None:
-            ready = self.replay.status()
             if self.replay_reader and not self.replay_reader.is_alive():
                 raise RuntimeError("The replay buffer stopped receiving video.")
             if ready:
@@ -608,18 +624,21 @@ class Capture:
         elif self.partial.is_file() and self.partial.stat().st_size:
             return "Recording with AMD VA-API"
         if time.monotonic() - self.started_at > 20:
+            if self.app_id is None:
+                raise RuntimeError("Gamescope sent no frames from the Steam interface. See capture.log for details.")
             raise RuntimeError("Capture produced no video. See capture.log for details.")
         return "Starting captureâ€¦"
 
     def stop(self):
-        graceful = False
+        encoder_status = self.encoder.poll() if self.encoder else None
+        graceful = encoder_status == 0
         try:
-            if self.encoder and self.encoder.poll() is None:
+            if self.encoder and encoder_status is None:
                 try:
                     self.encoder.send_signal(signal.SIGINT)
                     graceful = self.encoder.wait(timeout=6) in (0, 255)
                 except ProcessLookupError:
-                    pass
+                    graceful = self.encoder.poll() == 0
                 except subprocess.TimeoutExpired:
                     self.encoder.kill()
                     self.encoder.wait()
@@ -676,7 +695,7 @@ class Capture:
         recording = os.fdopen(fd, "rb")
         try:
             source_stat = os.fstat(recording.fileno())
-            if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_uid != self.options["user"]:
+            if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_uid != self.options.get("user", os.geteuid()):
                 raise RuntimeError("Could not open the current recording.")
             (_, header_end), media_range = clip_ranges(recording, source_stat.st_size, seconds)
             # Hybrid MP4 rewrites its leading boxes on finalization. Keep the old header and
@@ -741,8 +760,11 @@ class Plugin:
             except (OSError, ValueError):
                 decky.logger.exception("Could not migrate the previous recorder settings.")
         self.games = {}
+        self.running_game_ids = set()
         self.current = None
         self.capture = None
+        self.switching = False
+        self.pending_recordings = set()
         self.mode = None
         self.capture_lock = asyncio.Lock()
         self.year_task = None
@@ -751,6 +773,7 @@ class Plugin:
         self.skip_next_automatic = False
         self.message = LEGACY_NOTICE if legacy_installed() else ""
         self.capture_error = ""
+        self.replay_error = ""
         self.last_file = None
         self.last_clip = None
         self.clipping = False
@@ -762,6 +785,7 @@ class Plugin:
         await self.task
         async with self.capture_lock:
             await self._stop_capture()
+        await asyncio.gather(*self.pending_recordings)
 
     async def check_for_update(self):
         try:
@@ -781,7 +805,9 @@ class Plugin:
             "current": self.current,
             "message": self.message,
             "captureError": self.capture_error,
-            "recording": self.capture is not None,
+            "replayError": self.replay_error,
+            "recording": self.capture is not None or self.switching,
+            "switching": self.switching,
             "replayBuffer": self.mode == "replay",
             "replayDuration": self.replay_duration,
             "replayMemoryMiB": replay_memory_mib(self.replay_duration),
@@ -869,6 +895,13 @@ class Plugin:
     async def start_replay_buffer(self):
         return await self._start_requested_capture("replay")
 
+    async def set_replay_enabled(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError("Invalid replay buffer setting.")
+        if enabled:
+            return await self.start_replay_buffer()
+        return await self._stop_requested_capture(replay_only=True)
+
     async def _start_requested_capture(self, mode):
         async with self.capture_lock:
             if self.quitting or self.capture:
@@ -884,7 +917,7 @@ class Plugin:
                     self.current = None
                 await self._start_capture(self.current, mode)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                await self._capture_failed(error)
+                await self._capture_failed(error, mode)
                 return {**await self.get_status(), "actionError": str(error)}
             return await self.get_status()
 
@@ -913,8 +946,11 @@ class Plugin:
         return await self.get_status()
 
     async def stop_recording(self):
+        return await self._stop_requested_capture()
+
+    async def _stop_requested_capture(self, replay_only=False):
         async with self.capture_lock:
-            if self.capture:
+            if self.capture and (not replay_only or self.mode == "replay"):
                 replay = self.mode == "replay"
                 # Keep the current game from immediately starting another automatic recording.
                 self.skip_next_automatic = True
@@ -925,14 +961,17 @@ class Plugin:
                     else:
                         self.message = "Recording saved." if saved else "Recording could not be finalized."
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    await self._capture_failed(error)
+                    await self._capture_failed(error, "replay" if replay else "manual")
                     return {**await self.get_status(), "actionError": str(error)}
                 if not saved and not replay:
                     return {**await self.get_status(), "actionError": self.message}
             return await self.get_status()
 
     async def _start_capture(self, app_id, mode):
-        self.capture_error = ""
+        if mode == "replay":
+            self.replay_error = ""
+        else:
+            self.capture_error = ""
         name = "Replay" if mode == "replay" else "Manual Recording"
         if app_id is not None:
             self.games = await asyncio.to_thread(installed_games)
@@ -945,7 +984,7 @@ class Plugin:
         if app_id is not None and app_id not in self.release_years:
             self.year_task = asyncio.create_task(asyncio.to_thread(fetch_release_year, app_id))
 
-    async def _stop_capture(self):
+    async def _stop_capture(self, defer_finalize=False):
         if not self.capture:
             return False
         capture, self.capture = self.capture, None
@@ -954,23 +993,55 @@ class Plugin:
         year_task, self.year_task = self.year_task, None
         try:
             saved = await asyncio.to_thread(capture.stop)
-        finally:
-            if year_task:
-                year = await year_task
-                if year:
-                    self.release_years[capture.app_id] = year
-        if saved:
-            self.last_file = await asyncio.to_thread(capture.finalize, self.release_years.get(capture.app_id))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if year_task and not year_task.done():
+                year_task.cancel()
+            raise
+        if defer_finalize:
+            # The encoder has stopped. Start the next file without waiting on Steam metadata.
+            task = asyncio.create_task(self._finish_switched_recording(capture, year_task, saved))
+            self.pending_recordings.add(task)
+            task.add_done_callback(self.pending_recordings.discard)
+        else:
+            await self._finish_recording(capture, year_task, saved)
         return saved
 
-    async def _capture_failed(self, error):
-        decky.logger.exception("Recording failed")
+    async def _finish_recording(self, capture, year_task, saved):
+        if year_task:
+            year = await year_task
+            if year:
+                self.release_years[capture.app_id] = year
+        if saved:
+            self.last_file = await asyncio.to_thread(capture.finalize, self.release_years.get(capture.app_id))
+
+    async def _finish_switched_recording(self, capture, year_task, saved):
+        try:
+            await self._finish_recording(capture, year_task, saved)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            decky.logger.exception("Could not finalize the previous recording")
+            self.capture_error = str(error)
+
+    async def _switch_automatic_capture(self, app_id):
+        self.switching = True
+        try:
+            await self._stop_capture(defer_finalize=True)
+            if not self.quitting:
+                await self._start_capture(app_id, "automatic")
+        finally:
+            self.switching = False
+
+    async def _capture_failed(self, error, mode=None):
+        mode = mode or self.mode
+        decky.logger.exception("Capture failed")
         try:
             await self._stop_capture()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             decky.logger.exception("Could not finalize recording")
         self.message = ""
-        self.capture_error = str(error)
+        if mode == "replay":
+            self.replay_error = str(error)
+        else:
+            self.capture_error = str(error)
 
     async def monitor(self):
         while not self.quitting:
@@ -985,8 +1056,13 @@ class Plugin:
 
     async def _refresh_current_game(self):
         games = await asyncio.to_thread(running_games)
-        if self.current not in games:
-            self.current = min(games, default=None)
+        launched = games - self.running_game_ids
+        if launched:
+            # Prefer the new game even if Steam is still closing the previous one.
+            self.current = min(launched, key=int)
+        elif self.current not in games:
+            self.current = min(games, key=int, default=None)
+        self.running_game_ids = games
 
     async def tick(self):
         if legacy_installed():
@@ -1002,8 +1078,11 @@ class Plugin:
                 self.attempted = allowed
                 self.skip_next_automatic = False
             if self.capture and self.capture.app_id != allowed:
-                await self._stop_capture()
-                self.attempted = None
+                self.attempted = allowed
+                if allowed is not None:
+                    await self._switch_automatic_capture(allowed)
+                    return
+                await self._stop_capture(defer_finalize=True)
             if allowed is None:
                 self.attempted = None
                 self.message = ""
@@ -1014,10 +1093,4 @@ class Plugin:
                 return
         if self.capture:
             self.message = await asyncio.to_thread(self.capture.status)
-            if self.capture.encoder.poll() is not None or self.capture.video.poll() is not None:
-                error = self.message
-                await self._stop_capture()
-                self.message = ""
-                self.capture_error = error
-            else:
-                await asyncio.to_thread(self.capture.route_game)
+            await asyncio.to_thread(self.capture.route_game)
