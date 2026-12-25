@@ -22,6 +22,48 @@ const getStatus = callable("get_status");
 const getGames = callable("get_games");
 const setEnabled = callable("set_enabled");
 const setExcluded = callable("set_excluded");
+const checkForUpdate = callable("check_for_update");
+const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+function UpdatePanel({ update, check }) {
+    const [checking, setChecking] = SP_REACT.useState(false);
+    const [copyStatus, setCopyStatus] = SP_REACT.useState("");
+
+    async function refresh() {
+        setChecking(true);
+        setCopyStatus("");
+        try {
+            await check();
+        } finally {
+            setChecking(false);
+        }
+    }
+
+    async function copyLink() {
+        try {
+            await navigator.clipboard.writeText(update.url);
+            setCopyStatus("Install link copied.");
+        } catch {
+            setCopyStatus("Could not copy the link. Use the URL shown below.");
+        }
+    }
+
+    const status = update?.error ?? (update?.available
+        ? `Version ${update.latest} is available. Installed: ${update.installed}.`
+        : update ? `Version ${update.installed} is up to date.` : "Checking for updates…");
+
+    return h(PanelSection, { title: "Update" },
+        h(PanelSectionRow, null, h("div", { role: "status" }, status)),
+        h(PanelSectionRow, null, h(ButtonItem, { disabled: checking, onClick: refresh },
+            checking ? "Checking for updates…" : "Check for updates")),
+        update?.available && h(PanelSectionRow, null, h(ButtonItem, { onClick: copyLink }, "Copy install URL")),
+        update?.available && h(PanelSectionRow, null, h("div", null,
+            "Use Install Plugin from URL in Decky Developer settings.",
+            h("div", { style: { overflowWrap: "anywhere", userSelect: "text" } }, update.url),
+            copyStatus && h("div", { role: "status" }, copyStatus)
+        ))
+    );
+}
 
 function Content() {
     const [status, showStatus] = SP_REACT.useState(null);
@@ -118,10 +160,54 @@ function Content() {
 }
 
 export default function plugin() {
+    let active = true;
+    let latestStatus = null;
+    let inFlight;
+    let notifiedVersion;
+    const listeners = new Set();
+
+    function check() {
+        if (!inFlight) {
+            inFlight = checkForUpdate()
+                .catch(() => ({ error: "Could not check for updates." }))
+                .then(update => {
+                    if (!active) return;
+                    latestStatus = update;
+                    for (const listener of listeners) listener(update);
+                    if (update.available && update.latest !== notifiedVersion) {
+                        notifiedVersion = update.latest;
+                        api.toaster.toast({
+                            title: "Super Deck Recording",
+                            body: `Version ${update.latest} is available. Open Update for the install link.`,
+                        });
+                    }
+                })
+                .finally(() => { inFlight = null; });
+        }
+        return inFlight;
+    }
+
+    function PluginContent() {
+        const [update, setUpdate] = SP_REACT.useState(latestStatus);
+        SP_REACT.useEffect(() => {
+            listeners.add(setUpdate);
+            setUpdate(latestStatus);
+            return () => { listeners.delete(setUpdate); };
+        }, []);
+        return h(SP_REACT.Fragment, null, h(Content), h(UpdatePanel, { update, check }));
+    }
+
+    void check();
+    const timer = setInterval(check, UPDATE_INTERVAL_MS);
     return {
         name: "Super Deck Recording",
         title: h("div", null, "Super Deck Recording"),
         icon: h("span", { "aria-hidden": true }, "⏺"),
-        content: h(Content),
+        content: h(PluginContent),
+        onDismount() {
+            active = false;
+            clearInterval(timer);
+            listeners.clear();
+        },
     };
 }

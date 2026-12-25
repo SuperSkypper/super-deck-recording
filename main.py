@@ -4,11 +4,13 @@ import os
 import pwd
 import re
 import signal
+import ssl
 import subprocess
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import decky
@@ -18,6 +20,45 @@ STEAMAPPS = HOME / ".local/share/Steam/steamapps"
 OUTPUT = HOME / "Videos/Super Deck Recording"
 SETTINGS = Path(decky.DECKY_PLUGIN_SETTINGS_DIR) / "settings.json"
 LOG = Path(decky.DECKY_PLUGIN_LOG_DIR) / "capture.log"
+LATEST_RELEASE_API = "https://api.github.com/repos/SuperSkypper/super-deck-recording/releases/latest"
+RELEASE_DOWNLOAD = "https://github.com/SuperSkypper/super-deck-recording/releases/download"
+RELEASE_ASSET = "Super-Deck-Recording.zip"
+VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+
+
+def version_parts(version):
+    if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
+        raise ValueError("Invalid release version.")
+    return tuple(map(int, version.split(".")))
+
+
+def release_status(installed, release):
+    if release.get("draft") or release.get("prerelease"):
+        raise ValueError("Expected a stable release.")
+    latest = release["tag_name"]
+    available = version_parts(latest) > version_parts(installed)
+    url = f"{RELEASE_DOWNLOAD}/{latest}/{RELEASE_ASSET}"
+    if not any(asset.get("name") == RELEASE_ASSET and asset.get("state") == "uploaded"
+               and asset.get("size", 0) > 0
+               for asset in release.get("assets", [])):
+        raise ValueError("The latest release is missing its installable ZIP.")
+    result = {"installed": installed, "latest": latest, "available": available}
+    if available:
+        result["url"] = url
+    return result
+
+
+def check_latest_release():
+    installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
+    # Decky can run under a bundled Python. Prefer the SteamOS system CA bundle.
+    bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    context = ssl.create_default_context(cafile=str(bundle) if bundle.is_file() else None)
+    request = Request(LATEST_RELEASE_API, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Super-Deck-Recording",
+    })
+    with urlopen(request, timeout=8, context=context) as response:
+        return release_status(installed, json.load(response))
 
 
 def installed_games():
@@ -255,6 +296,13 @@ class Plugin:
         self.quitting = True
         await self.task
         await self.stop()
+
+    async def check_for_update(self):
+        try:
+            return await asyncio.to_thread(check_latest_release)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            decky.logger.warning("Could not check for a plugin update: %s", error)
+            return {"error": "Could not check for updates."}
 
     async def get_games(self):
         self.games = await asyncio.to_thread(installed_games)

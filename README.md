@@ -16,6 +16,10 @@ A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar 
 
 ## Instalação e teste no Deck
 
+[Baixe o ZIP estável mais recente](https://github.com/SuperSkypper/super-deck-recording/releases/latest/download/Super-Deck-Recording.zip).
+
+No painel **Update**, o plugin verifica o release estável mais recente e avisa quando o ZIP de uma versão nova está disponível. Use **Copy install URL** e cole o endereço em **Decky → Settings → Developer → Install Plugin from URL**.
+
 - Requisitos no SteamOS: Decky Loader, Gaming Mode, PipeWire com compatibilidade PulseAudio (`pw-dump` e `pactl`), GStreamer com `pipewiresrc` e `y4menc`, e FFmpeg com entrada PulseAudio, encoder `h264_vaapi` e suporte a `hybrid_fragmented` no muxer MP4. O ZIP inclui o plugin. Esses componentes precisam estar disponíveis no SteamOS.
 - Confirme os elementos com `gst-inspect-1.0 pipewiresrc` e `gst-inspect-1.0 y4menc`. Confira `h264_vaapi` em `ffmpeg -encoders` e `hybrid_fragmented` em `ffmpeg -h muxer=mp4`.
 - Selecione o microfone interno em **Settings → Audio**. Instale o ZIP em **Decky → Settings → Developer → Install Plugin from ZIP**.
