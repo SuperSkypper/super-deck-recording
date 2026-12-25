@@ -1,4 +1,4 @@
-const manifest = {"name":"Super Deck Recording"};
+const manifest = {"name":"Super Deck Recorder"};
 const API_VERSION = 2;
 const internalAPIConnection = window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit;
 if (!internalAPIConnection) {
@@ -19,6 +19,8 @@ const callable = api.callable;
 const h = SP_REACT.createElement;
 const { ButtonItem, PanelSection, PanelSectionRow, ToggleField } = DFL;
 const getStatus = callable("get_status");
+const startManualRecording = callable("start_manual_recording");
+const stopRecording = callable("stop_recording");
 const getGames = callable("get_games");
 const setEnabled = callable("set_enabled");
 const setExcluded = callable("set_excluded");
@@ -125,6 +127,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     const listRef = SP_REACT.useRef(null);
     const [saving, setSaving] = SP_REACT.useState(false);
     const [saveError, setSaveError] = SP_REACT.useState("");
+    const [listError, setListError] = SP_REACT.useState("");
     SP_REACT.useEffect(() => {
         setCurrentPath(startPath);
         loadDirectories(startPath);
@@ -138,24 +141,21 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     }, [loading]);
     const loadDirectories = async (path) => {
         setSaveError("");
+        setListError("");
         setLoading(true);
         try {
-            const res = await listRecordingFolders(path);
-            if (!res.error) {
-                setDirectories(res.folders.map(folder => folder.name));
-                setParentPath(res.parent);
-            }
-            else {
-                setDirectories([]);
-                setParentPath(null);
-            }
-        }
-        catch (e) {
-            console.error("Error loading directories:", e);
+            const res = await listRecordingFolders({ path });
+            setParentPath(res.parent ?? null);
+            setDirectories(res.success ? res.dirs : []);
+            if (res.success) setCurrentPath(res.current);
+            else setListError(res.error);
+        } catch {
             setDirectories([]);
             setParentPath(null);
+            setListError("Could not open this folder. Choose another folder.");
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     };
     const listItems = parentPath ? ["..", ...directories] : directories;
     const handleSelectItem = (item) => {
@@ -172,7 +172,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
         setSaving(true);
         setSaveError("");
         try {
-            const result = await setOutputFolder(currentPath);
+            const result = await setOutputFolder({ path: currentPath });
             if (result.error) {
                 setSaveError(result.error);
                 return;
@@ -221,7 +221,12 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
                     }, onClick: handleGoHome },
                     h(FaHome, { size: 14 }),
                     "Home"),
-                listItems.length > 0 ? (listItems.map((item, index) => (h(DirectoryItem, { key: `${item}-${index}`, item: item, onSelect: handleSelectItem })))) : (h("div", { style: { padding: "20px", color: "var(--gpColor-Grey-3, #aaa)", fontSize: "14px", textAlign: "center" } }, "No subdirectories found"))))),
+                ...listItems.map(item => h(DirectoryItem, { key: item, item, onSelect: handleSelectItem })),
+                listError
+                    ? h("div", { role: "status", style: { padding: "20px", textAlign: "center" } }, listError)
+                    : listItems.length === 0 && h("div", {
+                        style: { padding: "20px", color: "var(--gpColor-Grey-3, #aaa)", fontSize: "14px", textAlign: "center" },
+                    }, "No subdirectories found")))),
             h("div", { style: { fontSize: "12px", color: "var(--gpColor-Grey-4, #666)", marginTop: "8px", textAlign: "center" } }, "Use D-Pad to navigate · (A) to open/select · (B) to cancel"),
             saveError && h("div", { role: "alert" }, saveError)),
         h(DFL.DialogFooter, null,
@@ -288,11 +293,12 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
 
     const term = query.trim().toLocaleLowerCase();
     const matches = (entries ?? []).filter(([id, name]) =>
-        (!onlyExcluded || id in excluded) && name.toLocaleLowerCase().includes(term),
+        term ? name.toLocaleLowerCase().includes(term) : !onlyExcluded || id in excluded,
     );
     const pageCount = Math.max(1, Math.ceil(matches.length / GAMES_PER_PAGE));
     const currentPage = Math.min(page, pageCount - 1);
     const visible = matches.slice(currentPage * GAMES_PER_PAGE, (currentPage + 1) * GAMES_PER_PAGE);
+    const pageButtonStyle = { minWidth: 0, width: "auto", padding: "6px 12px", fontSize: "12px" };
 
     return h(DFL.ModalRoot, { onCancel: closeModal, closeModal, bDisableBackgroundDismiss: true },
         h(DFL.DialogBody, null,
@@ -302,8 +308,27 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
                         label: "Search Steam Games", value: query,
                         onChange: event => { setQuery(event.target.value); setPage(0); },
                     }),
+                    pageCount > 1 && h(DFL.Focusable, {
+                        "flow-children": "row",
+                        style: {
+                            display: "flex", alignItems: "center", justifyContent: "center",
+                            gap: "8px", padding: "6px 0",
+                        },
+                    },
+                        h(DFL.DialogButton, {
+                            disabled: currentPage === 0, style: pageButtonStyle,
+                            onClick: () => setPage(currentPage - 1),
+                        }, "Previous Page"),
+                        h("div", { role: "status", style: { fontSize: "12px", whiteSpace: "nowrap" } },
+                            `Page ${currentPage + 1} of ${pageCount}`),
+                        h(DFL.DialogButton, {
+                            disabled: currentPage + 1 >= pageCount, style: pageButtonStyle,
+                            onClick: () => setPage(currentPage + 1),
+                        }, "Next Page")
+                    ),
                     h(ToggleField, {
-                        label: "Show Excluded Games Only", checked: onlyExcluded,
+                        label: "Show Excluded Games Only", checked: !term && onlyExcluded,
+                        disabled: Boolean(term),
                         onChange: value => { setOnlyExcluded(value); setPage(0); },
                     }),
                     entries === null && h("div", { role: "status" }, "Loading Steam games…"),
@@ -315,22 +340,6 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
                         onChange: value => changeExclusion(id, value),
                     }))
                 )
-            )
-        ),
-        h(DFL.DialogFooter, null,
-            h(DFL.Focusable, {
-                "flow-children": "row", style: { display: "flex", gap: "8px", justifyContent: "flex-end" },
-            },
-                pageCount > 1 && h(DFL.DialogButton, {
-                    disabled: currentPage === 0,
-                    onClick: () => setPage(currentPage - 1),
-                }, "Previous Page"),
-                pageCount > 1 && h("div", { role: "status" }, `Page ${currentPage + 1} of ${pageCount}`),
-                pageCount > 1 && h(DFL.DialogButton, {
-                    disabled: currentPage + 1 >= pageCount,
-                    onClick: () => setPage(currentPage + 1),
-                }, "Next Page"),
-                h(DFL.DialogButton, { onClick: closeModal }, "Done")
             )
         )
     );
@@ -366,7 +375,9 @@ function Content() {
         setBusy(true);
         showError("");
         try {
-            showStatus(await action());
+            const next = await action();
+            showStatus(next);
+            if (next.actionError) showError(next.actionError);
         } catch {
             showError("Could not save the recording setting.");
         } finally {
@@ -417,23 +428,36 @@ function Content() {
     const row = (element, key) => h(PanelSectionRow, { key }, element);
     const detail = (message, key) => row(h("div", { style: { overflowWrap: "anywhere" } }, message), key);
 
+    const recording = status?.recording ?? false;
+
     return h(SP_REACT.Fragment, null,
         h(PanelSection, { title: "Recording" },
+            row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openFolderPicker },
+                h("span", { style: {
+                    display: "flex", flexDirection: "column", alignItems: "center", gap: "3px",
+                    minWidth: 0, whiteSpace: "normal",
+                } },
+                    h("span", null, h(FaFolder, { style: { marginRight: "8px" } }), "Recording Folder"),
+                    status?.folder && h("span", {
+                        style: { fontSize: "11px", lineHeight: "1.3", overflowWrap: "anywhere" },
+                    }, status.folder)
+                )), "choose-folder"),
+            row(h(DFL.DialogButton, {
+                disabled: busy || !status || status.legacyInstalled,
+                style: recording ? { width: "100%", backgroundColor: "#b32739", color: "#fff" } : { width: "100%" },
+                onClick: () => update(recording ? stopRecording : startManualRecording),
+            }, recording ? "Stop Recording" : "Record"), "manual-recording"),
+            detail(status?.message ?? "Loading…", "status"),
+            status?.lastFile && detail("Last Saved · " + status.lastFile, "last"),
+            error && detail(error, "error")
+        ),
+        h(PanelSection, { title: "Record Games Automatically" },
             row(h(ToggleField, {
-                label: "Record Games Automatically",
+                label: "Enable Automatic Recording",
                 checked: status?.enabled ?? false,
                 disabled: busy || !status,
                 onChange: enabled => update(() => setEnabled(enabled)),
             }), "toggle"),
-            detail(status?.message ?? "Loading…", "status"),
-            status?.folder && detail(status.folder, "folder"),
-            row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openFolderPicker },
-                h(FaFolder, { style: { marginRight: "8px" } }),
-                "Select Recording Folder"), "choose-folder"),
-            status?.lastFile && detail("Last Saved · " + status.lastFile, "last"),
-            error && detail(error, "error")
-        ),
-        h(PanelSection, { title: "Excluded Games" },
             row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openExcludedGames },
                 "Manage Excluded Games"), "manage-exclusions")
         )
@@ -458,7 +482,7 @@ export default function plugin() {
                     if (update.available && update.latest !== notifiedVersion) {
                         notifiedVersion = update.latest;
                         api.toaster.toast({
-                            title: "Super Deck Recording",
+                            title: "Super Deck Recorder",
                             body: `Version ${update.latest} is available. Open Update for the install link.`,
                         });
                     }
@@ -481,8 +505,8 @@ export default function plugin() {
     void check();
     const timer = setInterval(check, UPDATE_INTERVAL_MS);
     return {
-        name: "Super Deck Recording",
-        title: h("div", null, "Super Deck Recording"),
+        name: "Super Deck Recorder",
+        title: h("div", null, "Super Deck Recorder"),
         icon: h("span", { "aria-hidden": true }, "⏺"),
         content: h(PluginContent),
         onDismount() {

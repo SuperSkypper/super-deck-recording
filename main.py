@@ -19,10 +19,14 @@ HOME = Path(decky.DECKY_USER_HOME)
 STEAMAPPS = HOME / ".local/share/Steam/steamapps"
 OUTPUT = HOME / "Videos/Super Deck Recording"
 SETTINGS = Path(decky.DECKY_PLUGIN_SETTINGS_DIR) / "settings.json"
+LEGACY_NAME = "Super Deck Recording"
+LEGACY_SETTINGS = SETTINGS.parent.parent / LEGACY_NAME / SETTINGS.name
+LEGACY_PLUGIN = Path(__file__).resolve().parent.parent / LEGACY_NAME / "plugin.json"
+LEGACY_NOTICE = "Uninstall Super Deck Recording in Decky before starting a recording."
 LOG = Path(decky.DECKY_PLUGIN_LOG_DIR) / "capture.log"
 LATEST_RELEASE_API = "https://api.github.com/repos/SuperSkypper/super-deck-recording/releases/latest"
 RELEASE_DOWNLOAD = "https://github.com/SuperSkypper/super-deck-recording/releases/latest/download"
-RELEASE_ASSET = "Super-Deck-Recording.zip"
+RELEASE_ASSET = "Super-Deck-Recorder.zip"
 VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
@@ -56,7 +60,7 @@ def steam_os_tls():
 def fetch_release_year(app_id):
     request = Request(
         f"https://store.steampowered.com/api/appdetails?appids={app_id}&filters=release_date",
-        headers={"User-Agent": "Super-Deck-Recording"},
+        headers={"User-Agent": "Super-Deck-Recorder"},
     )
     try:
         with urlopen(request, timeout=5, context=steam_os_tls()) as response:
@@ -98,19 +102,18 @@ def folder_path(path):
 
 
 def inspect_folder(path):
-    result = subprocess.run(
-        ["find", "-L", str(path), "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-print0"],
-        **deck_user(), capture_output=True, timeout=5,
-    )
-    if result.returncode and not result.stdout:
-        raise RuntimeError("Could not open this folder.")
-    children = sorted((os.fsdecode(entry) for entry in result.stdout.split(b"\0") if entry),
-                      key=str.casefold)
-    return {
-        "path": str(path),
-        "parent": str(path.parent) if path.parent != path else None,
-        "folders": [{"name": Path(entry).name, "path": entry} for entry in children],
-    }
+    directory = path.resolve()
+    parent = str(directory.parent) if directory.parent != directory else None
+    try:
+        # Match Super Deck Logs: read folders directly, without a subprocess.
+        dirs = sorted(entry.name for entry in directory.iterdir() if entry.is_dir())
+    except FileNotFoundError:
+        return {
+            "success": False,
+            "parent": parent,
+            "error": "This folder does not exist yet. Select it to create it.",
+        }
+    return {"success": True, "dirs": dirs, "parent": parent, "current": str(directory)}
 
 
 def check_output_folder(path):
@@ -130,7 +133,7 @@ def check_latest_release():
     installed = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf-8"))["version"]
     request = Request(LATEST_RELEASE_API, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Super-Deck-Recording",
+        "User-Agent": "Super-Deck-Recorder",
     })
     with urlopen(request, timeout=8, context=steam_os_tls()) as response:
         return release_status(installed, json.load(response))
@@ -174,7 +177,7 @@ def game_stream(properties, app_id):
     return any(f"{key}={app_id}".encode() in environment for key in ("SteamAppId", "SteamGameId"))
 
 
-def encoder_command(device, monitor, mic, output):
+def encoder_command(device, monitor, mic, output, audio_label="Game"):
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
         "-vaapi_device", device,
@@ -185,8 +188,8 @@ def encoder_command(device, monitor, mic, output):
         "-map", "0:v:0", "-map", "[mix]", "-map", "1:a:0", "-map", "2:a:0",
         "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "22", "-g", "120",
         "-c:a", "aac", "-b:a", "160k", "-shortest",
-        "-metadata:s:a:0", "handler_name=Game + microphone",
-        "-metadata:s:a:1", "handler_name=Game",
+        "-metadata:s:a:0", f"handler_name={audio_label} + microphone",
+        "-metadata:s:a:1", f"handler_name={audio_label}",
         "-metadata:s:a:2", "handler_name=Steam Deck microphone",
         "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
         "-movflags", "+hybrid_fragmented+frag_keyframe",
@@ -221,6 +224,8 @@ class Capture:
         return json.loads(self.run("pactl", "--format=json", "list", kind))
 
     def route_game(self):
+        if self.app_id is None:
+            return
         for stream in self.pulse("sink-inputs"):
             props = stream.get("properties", {})
             index = stream["index"]
@@ -267,14 +272,19 @@ class Capture:
         if self.folder == OUTPUT:
             self.run("mkdir", "-p", "--", str(self.folder))
         check_output_folder(self.folder)
-        self.modules.append(self.run("pactl", "load-module", "module-null-sink",
-                                     f"sink_name={self.sink}", "rate=48000", "channels=2"))
-        self.sink_index = next(sink["index"] for sink in self.pulse("sinks") if sink["name"] == self.sink)
-        self.modules.append(self.run("pactl", "load-module", "module-loopback",
-                                     f"source={self.sink}.monitor", f"sink={self.playback}", "latency_msec=30",
-                                     "source_dont_move=true", "sink_dont_move=true"))
-        # Explicit game streams only. The loopback keeps them audible on the Deck.
-        self.route_game()
+        audio_monitor = f"{self.playback}.monitor"
+        if self.app_id is not None:
+            self.modules.append(self.run("pactl", "load-module", "module-null-sink",
+                                         f"sink_name={self.sink}", "rate=48000", "channels=2"))
+            self.sink_index = next((sink["index"] for sink in self.pulse("sinks") if sink["name"] == self.sink), None)
+            if self.sink_index is None:
+                raise RuntimeError("The game audio capture device is unavailable.")
+            self.modules.append(self.run("pactl", "load-module", "module-loopback",
+                                         f"source={self.sink}.monitor", f"sink={self.playback}", "latency_msec=30",
+                                         "source_dont_move=true", "sink_dont_move=true"))
+            # Explicit game streams only. The loopback keeps them audible on the Deck.
+            self.route_game()
+            audio_monitor = f"{self.sink}.monitor"
         with LOG.open("wb") as log:
             self.video = subprocess.Popen(
                 ["gst-launch-1.0", "-q", "pipewiresrc", "target-object=gamescope",
@@ -285,7 +295,8 @@ class Capture:
             )
             try:
                 self.encoder = subprocess.Popen(
-                    encoder_command(device, f"{self.sink}.monitor", mic, self.partial),
+                    encoder_command(device, audio_monitor, mic, self.partial,
+                                    "Game" if self.app_id is not None else "System Audio"),
                     **self.options, stdin=self.video.stdout, stdout=log, stderr=log,
                 )
             finally:
@@ -358,13 +369,24 @@ class Plugin:
             self.settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
         except FileNotFoundError:
             self.settings = {}
+            try:
+                previous = json.loads(LEGACY_SETTINGS.read_text(encoding="utf-8"))
+                if isinstance(previous, dict):
+                    self.save(previous)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                decky.logger.exception("Could not migrate the previous recorder settings.")
         self.games = {}
         self.current = None
         self.capture = None
+        self.mode = None
+        self.capture_lock = asyncio.Lock()
         self.year_task = None
         self.release_years = {}
         self.attempted = None
-        self.message = "Waiting for a game"
+        self.skip_next_automatic = False
+        self.message = LEGACY_NOTICE if LEGACY_PLUGIN.is_file() else "Waiting for a game"
         self.last_file = None
         self.quitting = False
         self.task = asyncio.create_task(self.monitor())
@@ -372,7 +394,8 @@ class Plugin:
     async def _unload(self):
         self.quitting = True
         await self.task
-        await self.stop()
+        async with self.capture_lock:
+            await self._stop_capture()
 
     async def check_for_update(self):
         try:
@@ -391,6 +414,8 @@ class Plugin:
             "excluded": self.settings.get("excluded", {}),
             "current": self.current,
             "message": self.message,
+            "recording": self.capture is not None,
+            "legacyInstalled": LEGACY_PLUGIN.is_file(),
             "folder": str(self.output_folder),
             "home": str(HOME),
             "lastFile": self.last_file,
@@ -402,12 +427,17 @@ class Plugin:
 
     async def list_recording_folders(self, path):
         try:
+            if isinstance(path, dict):
+                path = path.get("path")
             return await asyncio.to_thread(inspect_folder, folder_path(path))
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            return {"error": "Could not open this folder. Choose another folder."}
+        except (OSError, ValueError, RuntimeError) as error:
+            decky.logger.warning("Could not list recording folders: %s", error)
+            return {"success": False, "error": "Could not open this folder. Choose another folder."}
 
     async def set_output_folder(self, path):
         try:
+            if isinstance(path, dict):
+                path = path.get("path")
             folder = folder_path(path)
             await asyncio.to_thread(prepare_output_folder, folder)
             self.save({**self.settings, "output_folder": str(folder)})
@@ -445,60 +475,120 @@ class Plugin:
         self.save({**self.settings, "excluded": games})
         return await self.get_status()
 
-    async def stop(self):
-        if self.capture:
-            capture, self.capture = self.capture, None
-            self.message = "Finishing recordingâ€¦"
-            year_task, self.year_task = self.year_task, None
+    async def start_manual_recording(self):
+        async with self.capture_lock:
+            if self.quitting or self.capture:
+                return await self.get_status()
+            if LEGACY_PLUGIN.is_file():
+                self.message = LEGACY_NOTICE
+                return await self.get_status()
+            try:
+                await self._refresh_current_game()
+                await self._start_capture(self.current, "manual")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                await self._capture_failed(error)
+                return {**await self.get_status(), "actionError": str(error)}
+            return await self.get_status()
+
+    async def stop_recording(self):
+        async with self.capture_lock:
+            if self.capture:
+                # Keep the current game from immediately starting another automatic recording.
+                self.skip_next_automatic = True
+                try:
+                    saved = await self._stop_capture()
+                    self.message = "Recording saved." if saved else "Recording could not be finalized."
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    await self._capture_failed(error)
+                    return {**await self.get_status(), "actionError": str(error)}
+                if not saved:
+                    return {**await self.get_status(), "actionError": self.message}
+            return await self.get_status()
+
+    async def _start_capture(self, app_id, mode):
+        name = "Manual Recording"
+        if app_id is not None:
+            self.games = await asyncio.to_thread(installed_games)
+            name = self.games.get(app_id, f"Steam App {app_id}")
+        self.capture = Capture(app_id, name, self.output_folder)
+        self.mode = mode
+        self.message = "Starting capture…"
+        await asyncio.to_thread(self.capture.start)
+        if app_id is not None and app_id not in self.release_years:
+            self.year_task = asyncio.create_task(asyncio.to_thread(fetch_release_year, app_id))
+
+    async def _stop_capture(self):
+        if not self.capture:
+            return False
+        capture, self.capture = self.capture, None
+        self.mode = None
+        self.message = "Finishing recording…"
+        year_task, self.year_task = self.year_task, None
+        try:
             saved = await asyncio.to_thread(capture.stop)
-            year = self.release_years.get(capture.app_id)
+        finally:
             if year_task:
                 year = await year_task
                 if year:
                     self.release_years[capture.app_id] = year
-            if saved:
-                self.last_file = await asyncio.to_thread(capture.finalize, year)
+        if saved:
+            self.last_file = await asyncio.to_thread(capture.finalize, self.release_years.get(capture.app_id))
+        return saved
+
+    async def _capture_failed(self, error):
+        decky.logger.exception("Recording failed")
+        try:
+            await self._stop_capture()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            decky.logger.exception("Could not finalize recording")
+        self.message = str(error)
 
     async def monitor(self):
         while not self.quitting:
-            try:
-                await self.tick()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                decky.logger.exception("Recording failed")
+            async with self.capture_lock:
+                if self.quitting:
+                    break
                 try:
-                    await self.stop()
-                except (OSError, RuntimeError, subprocess.SubprocessError):
-                    decky.logger.exception("Could not finalize recording")
-                self.message = str(error)
+                    await self.tick()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    await self._capture_failed(error)
             await asyncio.sleep(1)
 
-    async def tick(self):
+    async def _refresh_current_game(self):
         games = await asyncio.to_thread(running_games)
         if self.current not in games:
             self.current = min(games, default=None)
-        excluded = self.settings.get("excluded", {})
-        enabled = self.settings.get("enabled", True)
-        allowed = self.current if enabled and self.current not in excluded else None
-        if self.capture and self.capture.app_id != allowed:
-            await self.stop()
-            self.attempted = None
-        if allowed is None:
-            self.attempted = None
-            self.message = ("Automatic recording is off" if not enabled else
-                            "Game excluded from recording" if self.current else "Waiting for a game")
-        elif self.capture:
+
+    async def tick(self):
+        if LEGACY_PLUGIN.is_file():
+            await self._stop_capture()
+            self.message = LEGACY_NOTICE
+            return
+        if self.mode != "manual":
+            await self._refresh_current_game()
+            excluded = self.settings.get("excluded", {})
+            enabled = self.settings.get("enabled", True)
+            allowed = self.current if enabled and self.current not in excluded else None
+            if self.skip_next_automatic:
+                self.attempted = allowed
+                self.skip_next_automatic = False
+            if self.capture and self.capture.app_id != allowed:
+                await self._stop_capture()
+                self.attempted = None
+            if allowed is None:
+                self.attempted = None
+                self.message = ("Automatic recording is off" if not enabled else
+                                "Game excluded from recording" if self.current else "Waiting for a game")
+                return
+            if not self.capture and self.attempted != allowed:
+                self.attempted = allowed
+                await self._start_capture(allowed, "automatic")
+                return
+        if self.capture:
             self.message = await asyncio.to_thread(self.capture.status)
             if self.capture.encoder.poll() is not None or self.capture.video.poll() is not None:
                 error = self.message
-                await self.stop()
+                await self._stop_capture()
                 self.message = error
             else:
                 await asyncio.to_thread(self.capture.route_game)
-        elif self.attempted != allowed:
-            self.attempted = allowed
-            self.games = await asyncio.to_thread(installed_games)
-            self.capture = Capture(allowed, self.games.get(allowed, f"Steam App {allowed}"), self.output_folder)
-            await asyncio.to_thread(self.capture.start)
-            if allowed not in self.release_years:
-                self.year_task = asyncio.create_task(asyncio.to_thread(fetch_release_year, allowed))
-            self.message = "Starting captureâ€¦"

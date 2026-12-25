@@ -1,12 +1,14 @@
-# Super Deck Recording
+# Super Deck Recorder
 
-Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Abra **Manage Excluded Games** para pesquisar os jogos instalados da Steam e ativar a exclusão ao lado do nome. Use **Show Excluded Games Only** para revisar a seleção. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
+Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Em **Record Games Automatically**, abra **Manage Excluded Games** para pesquisar os jogos instalados da Steam e ativar a exclusão ao lado do nome. Use **Show Excluded Games Only** para revisar a seleção. Se você excluir o jogo durante uma gravação automática, o plugin encerra e salva o trecho já gravado.
 
 ## Captura
 
+Use **Record** no painel **Recording** para iniciar uma gravação manual no Gaming Mode. Use **Stop Recording** para encerrar e salvar. A gravação manual funciona com a gravação automática desligada. Se iniciada fora de um jogo, a segunda faixa grava a saída de áudio do Steam Deck.
+
 A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
 
-A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, escolha **Select Recording Folder** no painel **Recording**. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
+A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, abra **Recording Folder** no painel **Recording**. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
 
 Os nomes seguem o mesmo formato do Super Deck Logs. Exemplo: `{261225-143052} Hades (2020) {SD}.mp4`. A data e a hora são as do início da captura. Quando a Steam não informa o ano, a gravação é salva sem esse campo.
 
@@ -20,7 +22,9 @@ A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar 
 
 ## Instalação e teste no Deck
 
-[Baixe o ZIP estável mais recente](https://github.com/SuperSkypper/super-deck-recording/releases/latest/download/Super-Deck-Recording.zip).
+Se você tem o **Super Deck Recording** instalado, desinstale essa versão pelo Decky antes de instalar o **Super Deck Recorder**. O novo plugin usa as configurações anteriores quando estão disponíveis. Use o novo link de instalação abaixo. As versões anteriores procuram o ZIP com o nome antigo.
+
+[Baixe o ZIP estável mais recente](https://github.com/SuperSkypper/super-deck-recording/releases/latest/download/Super-Deck-Recorder.zip).
 
 No painel **Update**, o plugin verifica o release estável mais recente e avisa quando o ZIP de uma versão nova está disponível. Use **Copy Install URL** e cole o endereço em **Decky → Settings → Developer → Install Plugin from URL**.
 
