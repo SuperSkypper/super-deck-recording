@@ -20,7 +20,10 @@ const h = SP_REACT.createElement;
 const { ButtonItem, PanelSection, PanelSectionRow, ToggleField } = DFL;
 const getStatus = callable("get_status");
 const startManualRecording = callable("start_manual_recording");
+const startReplayBuffer = callable("start_replay_buffer");
+const setReplayDuration = callable("set_replay_duration");
 const stopRecording = callable("stop_recording");
+const saveRecordingClip = callable("save_recording_clip");
 const getGames = callable("get_games");
 const setEnabled = callable("set_enabled");
 const setExcluded = callable("set_excluded");
@@ -345,6 +348,70 @@ function ExcludedGamesModal({ initialExcluded, onSave, closeModal }) {
     );
 }
 
+const CLIP_DURATIONS = [
+    [30, "30 Seconds"], [60, "1 Minute"], [180, "3 Minutes"], [300, "5 Minutes"], [600, "10 Minutes"],
+];
+
+const REPLAY_DURATIONS = [
+    [30, "30 Seconds"], [60, "1 Minute"], [120, "2 Minutes"], [300, "5 Minutes"], [600, "10 Minutes"],
+];
+
+function durationLabel(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    if (!minutes) return `${seconds} Seconds`;
+    if (remainder) return `${minutes}m ${remainder}s`;
+    return minutes === 1 ? "1 Minute" : `${minutes} Minutes`;
+}
+
+function DurationModal({ options, isBufferSetting, onAction, onSave, closeModal }) {
+    const [custom, setCustom] = SP_REACT.useState("");
+    const [saving, setSaving] = SP_REACT.useState(false);
+    const [error, setError] = SP_REACT.useState("");
+
+    async function save(seconds) {
+        if (!Number.isSafeInteger(seconds) || seconds < (isBufferSetting ? 2 : 1) ||
+            (isBufferSetting && seconds > 600)) {
+            setError(isBufferSetting ? "Enter a duration from 2 to 600 seconds." : "Enter a positive duration in seconds.");
+            return;
+        }
+        setSaving(true);
+        setError("");
+        try {
+            const result = await onAction(seconds);
+            onSave(result);
+            if (result.actionError) setError(result.actionError);
+            else closeModal();
+        } catch {
+            setError(isBufferSetting ? "Could not save the buffer duration." : "Could not save the clip.");
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return h(DFL.ModalRoot, { onCancel: closeModal, closeModal, bDisableBackgroundDismiss: true },
+        h(DFL.DialogBody, null,
+            h(DFL.DialogControlsSection, null,
+                h(DFL.Focusable, { "flow-children": "column", style: { display: "flex", flexDirection: "column", gap: "4px" } },
+                    ...options.map(([seconds, label]) => h(DFL.DialogButton, {
+                        key: seconds, disabled: saving, onClick: () => save(seconds),
+                    }, label)),
+                    h(DFL.TextField, {
+                        label: "Custom Duration in Seconds", inputMode: "numeric", value: custom, disabled: saving,
+                        onChange: event => setCustom(event.target.value),
+                    }),
+                    h(DFL.DialogButton, {
+                        disabled: saving || !custom.trim(),
+                        onClick: () => save(/^[0-9]+$/.test(custom.trim()) ? Number(custom.trim()) : NaN),
+                    }, isBufferSetting ? "Set Custom Duration" : "Save Custom Clip")
+                )
+            ),
+            saving && h("div", { role: "status" }, isBufferSetting ? "Saving duration…" : "Saving clip…"),
+            error && h("div", { role: "alert" }, error)
+        )
+    );
+}
+
 function Content() {
     const [status, showStatus] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState(false);
@@ -406,6 +473,27 @@ function Content() {
         });
     }
 
+    function openDurationPicker(isBufferSetting) {
+        let modal;
+        const closeModal = () => modal?.Close();
+        modal = DFL.showModal(h(DurationModal, {
+            options: isBufferSetting || status?.replayBuffer ? REPLAY_DURATIONS : CLIP_DURATIONS,
+            isBufferSetting,
+            onAction: isBufferSetting ? setReplayDuration : saveRecordingClip,
+            onSave: next => {
+                revision.current++;
+                showStatus(next);
+            },
+            closeModal,
+        }), window, {
+            strTitle: isBufferSetting ? "Replay Buffer Duration" : "Save Clip",
+            bHideMainWindowForPopouts: true,
+            popupWidth: 500,
+            popupHeight: 550,
+            fnOnClose: closeModal,
+        });
+    }
+
     function openExcludedGames() {
         let modal;
         const closeModal = () => modal?.Close();
@@ -428,38 +516,71 @@ function Content() {
     const row = (element, key) => h(PanelSectionRow, { key }, element);
     const detail = (message, key) => row(h("div", { style: { overflowWrap: "anywhere" } }, message), key);
 
-    const recording = status?.recording ?? false;
+    const replaying = status?.replayBuffer ?? false;
+    const recording = Boolean(status?.recording && !replaying);
+    const saveClipButton = () => row(h(ButtonItem, {
+        layout: "below", disabled: busy || status.clipping, onClick: () => openDurationPicker(false),
+    }, "Save Clip"), "save-clip");
+
+    const recordingError = error || status?.captureError;
 
     return h(SP_REACT.Fragment, null,
-        h(PanelSection, { title: "Recording" },
-            row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openFolderPicker },
-                h("span", { style: {
-                    display: "flex", flexDirection: "column", alignItems: "center", gap: "3px",
-                    minWidth: 0, whiteSpace: "normal",
-                } },
-                    h("span", null, h(FaFolder, { style: { marginRight: "8px" } }), "Recording Folder"),
-                    status?.folder && h("span", {
-                        style: { fontSize: "11px", lineHeight: "1.3", overflowWrap: "anywhere" },
-                    }, status.folder)
-                )), "choose-folder"),
-            row(h(DFL.DialogButton, {
-                disabled: busy || !status || status.legacyInstalled,
-                style: recording ? { width: "100%", backgroundColor: "#b32739", color: "#fff" } : { width: "100%" },
-                onClick: () => update(recording ? stopRecording : startManualRecording),
-            }, recording ? "Stop Recording" : "Record"), "manual-recording"),
-            detail(status?.message ?? "Loading…", "status"),
-            status?.lastFile && detail("Last Saved · " + status.lastFile, "last"),
-            error && detail(error, "error")
+        h(PanelSection, null,
+            row(h(DFL.Focusable, { "flow-children": "column", style: { minWidth: 0 } },
+                h(DFL.DialogButton, {
+                    disabled: !status, onClick: openFolderPicker, style: { width: "100%" },
+                }, "Recording Folder"),
+                status?.folder && h("div", {
+                    title: status.folder,
+                    style: {
+                        fontSize: "11px", lineHeight: "1.3", textAlign: "center", marginTop: "4px",
+                        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%",
+                    },
+                }, status.folder)
+            ), "folder-controls")
         ),
-        h(PanelSection, { title: "Record Games Automatically" },
+        h(PanelSection, { title: "Manual Recording" },
+            row(h(DFL.DialogButton, {
+                disabled: busy || replaying || !status || status.legacyInstalled,
+                style: recording
+                    ? { width: "100%", backgroundColor: "#b32739", color: "#fff" }
+                    : { width: "100%" },
+                onClick: () => update(recording ? stopRecording : startManualRecording),
+            }, recording ? "Stop Record" : "Start Record"), "manual-recording"),
+            recording && saveClipButton(),
+            !replaying && status?.message && detail(status.message, "status"),
+            status?.lastFile && detail("Last Saved · " + status.lastFile, "last"),
+            !replaying && status?.lastClip && detail("Last Clip · " + status.lastClip, "last-clip"),
+            !replaying && recordingError && detail(recordingError, "error")
+        ),
+        h(PanelSection, { title: "Auto Recording" },
             row(h(ToggleField, {
-                label: "Enable Automatic Recording",
+                label: "Enabled",
+                description: "Starts recording when you open a game and stops when you close it.",
                 checked: status?.enabled ?? false,
                 disabled: busy || !status,
                 onChange: enabled => update(() => setEnabled(enabled)),
             }), "toggle"),
             row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openExcludedGames },
                 "Manage Excluded Games"), "manage-exclusions")
+        ),
+        h(PanelSection, { title: "Replay Buffer" },
+            row(h(ButtonItem, {
+                layout: "below", label: "Replay Buffer Duration", disabled: busy || !status,
+                onClick: () => openDurationPicker(true),
+            }, status ? durationLabel(status.replayDuration) : "Loading…"), "replay-duration"),
+            status && detail(
+                `Keeps up to ${durationLabel(status.replayDuration).toLowerCase()} or ${status.replayMemoryMiB} MiB in RAM. Only saved clips are written to your recording folder.`,
+                "replay-description",
+            ),
+            row(h(ButtonItem, {
+                layout: "below", disabled: busy || recording || !status || status.legacyInstalled,
+                onClick: () => update(replaying ? stopRecording : startReplayBuffer),
+            }, replaying ? "Stop Replay Buffer" : "Start Replay Buffer"), "replay-buffer"),
+            replaying && saveClipButton(),
+            replaying && status?.message && detail(status.message, "replay-status"),
+            replaying && status?.lastClip && detail("Last Clip · " + status.lastClip, "last-clip"),
+            replaying && recordingError && detail(recordingError, "replay-error")
         )
     );
 }

@@ -1,14 +1,14 @@
 # Super Deck Recorder
 
-Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Em **Record Games Automatically**, abra **Manage Excluded Games** para pesquisar os jogos instalados da Steam e ativar a exclusão ao lado do nome. Use **Show Excluded Games Only** para revisar a seleção. Se você excluir o jogo durante uma gravação automática, o plugin encerra e salva o trecho já gravado.
+Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Em **Auto Recording**, abra **Manage Excluded Games** para pesquisar os jogos instalados da Steam e ativar a exclusão ao lado do nome. Use **Show Excluded Games Only** para revisar a seleção. Se você excluir o jogo durante uma gravação automática, o plugin encerra e salva o trecho já gravado.
 
 ## Captura
 
-Use **Record** no painel **Recording** para iniciar uma gravação manual no Gaming Mode. Use **Stop Recording** para encerrar e salvar. A gravação manual funciona com a gravação automática desligada. Se iniciada fora de um jogo, a segunda faixa grava a saída de áudio do Steam Deck.
+Em **Manual Recording**, use **Start Record** para iniciar uma gravação manual no Gaming Mode, inclusive na interface da Steam com todos os jogos fechados. Use **Stop Record** para encerrar e salvar. A gravação manual funciona com a gravação automática desligada. Se iniciada fora de um jogo, a segunda faixa grava a saída de áudio do Steam Deck.
 
 A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
 
-A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, abra **Recording Folder** no painel **Recording**. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
+A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, abra **Recording Folder** no topo do painel. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
 
 Os nomes seguem o mesmo formato do Super Deck Logs. Exemplo: `{261225-143052} Hades (2020) {SD}.mp4`. A data e a hora são as do início da captura. Quando a Steam não informa o ano, a gravação é salva sem esse campo.
 
@@ -19,6 +19,16 @@ As três faixas de áudio são, em ordem:
 3. Microfone interno do Steam Deck.
 
 A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar ao App ID pelo processo de áudio. O jogo continua audível pelo dispositivo de saída que estava ativo no início da gravação. Um jogo cujo servidor de áudio não expõe essa associação pode ficar sem áudio na faixa 2.
+
+## Clipes durante a gravação
+
+Enquanto uma gravação manual ou automática estiver em andamento, use **Save Clip** e escolha 30 segundos, 1, 3, 5 ou 10 minutos, ou digite uma duração em segundos. O clipe é salvo como um MP4 separado na pasta da sessão atual, com as três faixas de áudio. O FFmpeg copia os fragmentos completos já gravados, sem reencodificar e sem parar a gravação. O trecho começa no keyframe anterior ao corte e pode não incluir os últimos segundos que ainda estão sendo escritos. No começo da sessão, aguarde o primeiro fragmento terminar antes de salvar um clipe.
+
+## Replay Buffer na RAM
+
+O Replay Buffer funciona mesmo com **Auto Recording** desligado. Use **Start Replay Buffer** para acumular fragmentos na RAM. Em **Replay Buffer Duration**, escolha 30 segundos, 1, 2, 5 ou 10 minutos, ou informe um valor de 2 a 600 segundos. O padrão é 5 minutos. A retenção também tem um limite de memória que varia de 256 MiB a 1 GiB conforme a duração escolhida. Os fragmentos mais antigos são descartados ao atingir um dos limites, então o tempo disponível pode ser menor em jogos com bitrate alto.
+
+Use **Save Clip** para salvar um MP4 com as três faixas. **Stop Replay Buffer** descarta os trechos que ficaram na RAM. A gravação normal e o Replay Buffer usam o mesmo encoder da GPU em modos separados. Encerre o modo em uso para iniciar o outro.
 
 ## Instalação e teste no Deck
 
