@@ -17,7 +17,7 @@ if (api._version != API_VERSION) {
 }
 const callable = api.callable;
 const h = SP_REACT.createElement;
-const { ButtonItem, DropdownItem, PanelSection, PanelSectionRow, ToggleField } = DFL;
+const { ButtonItem, PanelSection, PanelSectionRow, ToggleField } = DFL;
 const getStatus = callable("get_status");
 const getGames = callable("get_games");
 const setEnabled = callable("set_enabled");
@@ -78,10 +78,10 @@ function UpdatePanel({ update, check }) {
 
     return h(PanelSection, { title: "Update" },
         h(PanelSectionRow, null, h(ButtonItem, { layout: "below", disabled: checking, onClick: refresh },
-            checking ? "Checking for updates…" : "Check for updates")),
+            checking ? "Checking for updates…" : "Check for Updates")),
         h(PanelSectionRow, null, h("div", { role: "status" }, status)),
         update?.available && h(PanelSectionRow, null,
-            h(ButtonItem, { layout: "below", onClick: copyLink }, "Copy install URL")),
+            h(ButtonItem, { layout: "below", onClick: copyLink }, "Copy Install URL")),
         update?.available && h(PanelSectionRow, null, h("div", null,
             "Use Install Plugin from URL in Decky Developer settings.",
             h("div", { ref: installUrl, style: { overflowWrap: "anywhere", userSelect: "text" } }, update.url),
@@ -155,7 +155,7 @@ function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
                     style: { display: "flex", flexDirection: "column", gap: "4px" },
                 },
                     folderButton("Home", home),
-                    directory?.parent && folderButton(".. (Parent folder)", directory.parent),
+                    directory?.parent && folderButton(".. (Parent Folder)", directory.parent),
                     ...((directory?.folders ?? []).map(folder => folderButton(folder.name, folder.path)))
                 )
             )
@@ -166,7 +166,7 @@ function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
                 h(DFL.DialogButton, {
                     disabled: loading || saving || directory?.path !== path,
                     onClick: selectFolder,
-                }, saving ? "Saving…" : "Select folder")
+                }, saving ? "Saving…" : "Select Folder")
             )
         )
     );
@@ -174,8 +174,8 @@ function RecordingFolderPicker({ initialFolder, home, onSelect, closeModal }) {
 
 function Content() {
     const [status, showStatus] = SP_REACT.useState(null);
-    const [games, showGames] = SP_REACT.useState({});
-    const [selected, select] = SP_REACT.useState(undefined);
+    const [games, showGames] = SP_REACT.useState(null);
+    const [gamesError, showGamesError] = SP_REACT.useState("");
     const [busy, setBusy] = SP_REACT.useState(false);
     const [error, showError] = SP_REACT.useState("");
     const revision = SP_REACT.useRef(0);
@@ -195,7 +195,7 @@ function Content() {
         getGames().then(next => {
             if (active) showGames(next);
         }).catch(() => {
-            if (active) showError("Could not load installed games.");
+            if (active) showGamesError("Could not load installed games.");
         });
         const timer = setInterval(refresh, 1500);
         return () => {
@@ -204,14 +204,14 @@ function Content() {
         };
     }, []);
 
-    async function update(action) {
+    async function update(action, showFailure = showError) {
         revision.current++;
         setBusy(true);
-        showError("");
+        showFailure("");
         try {
             showStatus(await action());
         } catch {
-            showError("Could not save the recording setting.");
+            showFailure("Could not save the recording setting.");
         } finally {
             revision.current++;
             setBusy(false);
@@ -229,23 +229,20 @@ function Content() {
                 showStatus(next);
             },
             closeModal,
-        }), window, { strTitle: "Select recording folder", fnOnClose: closeModal });
+        }), window, { strTitle: "Select Recording Folder", fnOnClose: closeModal });
     }
 
     const excluded = status?.excluded ?? {};
-    const options = Object.entries(games)
-        .filter(([id]) => !(id in excluded))
-        .sort(([, left], [, right]) => left.localeCompare(right))
-        .map(([id, label]) => ({ data: id, label }));
     const current = status?.current;
-    const addCurrent = current && !(current in excluded);
+    const knownGames = { ...(current ? { [current]: `Steam App ${current}` } : {}), ...excluded, ...games };
+    const sortedGames = Object.entries(knownGames).sort(([, left], [, right]) => left.localeCompare(right));
     const row = (element, key) => h(PanelSectionRow, { key }, element);
     const detail = (message, key) => row(h("div", { style: { overflowWrap: "anywhere" } }, message), key);
 
     return h(SP_REACT.Fragment, null,
         h(PanelSection, { title: "Recording" },
             row(h(ToggleField, {
-                label: "Record games automatically",
+                label: "Record Games Automatically",
                 checked: status?.enabled ?? false,
                 disabled: busy || !status,
                 onChange: enabled => update(() => setEnabled(enabled)),
@@ -253,31 +250,21 @@ function Content() {
             detail(status?.message ?? "Loading…", "status"),
             status?.folder && detail(status.folder, "folder"),
             row(h(ButtonItem, { layout: "below", disabled: !status, onClick: openFolderPicker },
-                "Select recording folder"), "choose-folder"),
-            status?.lastFile && detail("Last saved · " + status.lastFile, "last"),
+                "Select Recording Folder"), "choose-folder"),
+            status?.lastFile && detail("Last Saved · " + status.lastFile, "last"),
             error && detail(error, "error")
         ),
-        h(PanelSection, { title: "Excluded games" },
-            options.length > 0 && row(h(DropdownItem, {
-                label: "Installed games",
-                rgOptions: options,
-                selectedOption: selected,
-                strDefaultLabel: "Select a game",
-                onChange: option => select(option.data),
-            }), "picker"),
-            selected && !(selected in excluded) && row(h(ButtonItem, {
-                disabled: busy,
-                onClick: () => update(() => setExcluded(selected, true)),
-            }, "Exclude selected game"), "add"),
-            addCurrent && row(h(ButtonItem, {
-                disabled: busy,
-                onClick: () => update(() => setExcluded(current, true)),
-            }, "Exclude running game"), "current"),
-            ...Object.entries(excluded).map(([id, name]) => row(h(ButtonItem, {
+        h(PanelSection, { title: "Excluded Games" },
+            detail("Turn on the switch beside a game to exclude it from automatic recording.", "description"),
+            gamesError && detail(gamesError, "games-error"),
+            !games && !gamesError && detail("Loading installed games…", "games-loading"),
+            games && sortedGames.length === 0 && detail("No games found.", "games-empty"),
+            ...sortedGames.map(([id, name]) => row(h(ToggleField, {
                 label: name,
-                disabled: busy,
-                onClick: () => update(() => setExcluded(id, false)),
-            }, "Remove from exclusions"), id))
+                checked: id in excluded,
+                disabled: busy || !status,
+                onChange: isExcluded => update(() => setExcluded(id, isExcluded), showGamesError),
+            }), id))
         )
     );
 }

@@ -1,12 +1,12 @@
 # Super Deck Recording
 
-Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Use **Excluded games** para adicionar um jogo instalado ou o jogo em execução à lista de exclusão. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
+Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Use **Excluded Games** para ativar a exclusão ao lado do nome de um jogo. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
 
 ## Captura
 
 A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
 
-A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, escolha **Select recording folder** no painel **Recording**.
+A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, escolha **Select Recording Folder** no painel **Recording**.
 
 Os nomes seguem o mesmo formato do Super Deck Logs. Exemplo: `{261225-143052} Hades (2020) {SD}.mp4`. A data e a hora são as do início da captura. Quando a Steam não informa o ano, a gravação é salva sem esse campo.
 
@@ -22,7 +22,7 @@ A segunda faixa recebe os fluxos de reprodução que o plugin consegue associar 
 
 [Baixe o ZIP estável mais recente](https://github.com/SuperSkypper/super-deck-recording/releases/latest/download/Super-Deck-Recording.zip).
 
-No painel **Update**, o plugin verifica o release estável mais recente e avisa quando o ZIP de uma versão nova está disponível. Use **Copy install URL** e cole o endereço em **Decky → Settings → Developer → Install Plugin from URL**.
+No painel **Update**, o plugin verifica o release estável mais recente e avisa quando o ZIP de uma versão nova está disponível. Use **Copy Install URL** e cole o endereço em **Decky → Settings → Developer → Install Plugin from URL**.
 
 - Requisitos no SteamOS: Decky Loader, Gaming Mode, PipeWire com compatibilidade PulseAudio (`pw-dump` e `pactl`), GStreamer com `pipewiresrc` e `y4menc`, e FFmpeg com entrada PulseAudio, encoder `h264_vaapi` e suporte a `hybrid_fragmented` no muxer MP4. O ZIP inclui o plugin. Esses componentes precisam estar disponíveis no SteamOS.
 - Confirme os elementos com `gst-inspect-1.0 pipewiresrc` e `gst-inspect-1.0 y4menc`. Confira `h264_vaapi` em `ffmpeg -encoders` e `hybrid_fragmented` em `ffmpeg -h muxer=mp4`.
