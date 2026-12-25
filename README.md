@@ -1,12 +1,12 @@
 # Super Deck Recording
 
-Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Use **Excluded Games** para ativar a exclusão ao lado do nome de um jogo. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
+Plugin Decky para gravar sessões de jogo inteiras no Steam Deck. A gravação automática vem habilitada e pode ser desativada no painel. Abra **Manage Excluded Games** para pesquisar os jogos instalados da Steam e ativar a exclusão ao lado do nome. Use **Show Excluded Games Only** para revisar a seleção. Se você excluir o jogo durante uma gravação, o plugin encerra e salva o trecho já gravado.
 
 ## Captura
 
 A captura segue a arquitetura do [BetterInstantReplay](https://github.com/TheAntVenom/BetterInstantReplay). Gamescope fornece o vídeo pelo PipeWire, GStreamer entrega os quadros ao FFmpeg e o encoder H.264 por VA-API roda no hardware AMD. A detecção inicial de jogos reaproveita o processo de lançamento observado pelo Super Deck Logs. Jogos que não passam por esse processo podem exigir suporte adicional.
 
-A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, escolha **Select Recording Folder** no painel **Recording**. Use **New Folder** para digitar um nome e **Select Folder** para criar a pasta e usá-la como destino. Se a pasta padrão ainda não existir, você também pode selecioná-la para criar.
+A pasta padrão é `~/Videos/Super Deck Recording`. Para mudar o destino das próximas gravações, escolha **Select Recording Folder** no painel **Recording**. Use **Select** para confirmar o destino. Se o caminho selecionado ainda não existir, o plugin cria a pasta ao salvar.
 
 Os nomes seguem o mesmo formato do Super Deck Logs. Exemplo: `{261225-143052} Hades (2020) {SD}.mp4`. A data e a hora são as do início da captura. Quando a Steam não informa o ano, a gravação é salva sem esse campo.
 
