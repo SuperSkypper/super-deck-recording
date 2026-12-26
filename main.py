@@ -130,8 +130,11 @@ def inspect_folder(path):
         return {
             "success": False,
             "parent": parent,
-            "error": "This folder does not exist yet. Select it to create it.",
+            "missing": True,
+            "error": "Folder not found. Choose Create and Select to create it.",
         }
+    except (OSError, RuntimeError):
+        return {"success": False, "parent": parent, "error": "Could not open this folder."}
     return {"success": True, "dirs": dirs, "parent": parent, "current": str(directory)}
 
 
@@ -142,9 +145,10 @@ def check_output_folder(path):
         raise RuntimeError("Choose a folder the Steam Deck user can write to.")
 
 
-def prepare_output_folder(path):
-    subprocess.run(["mkdir", "-p", "--", str(path)], **deck_user(), capture_output=True,
-                   check=True, timeout=5)
+def prepare_output_folder(path, create=False):
+    if create:
+        subprocess.run(["mkdir", "-p", "--", str(path)], **deck_user(), capture_output=True,
+                       check=True, timeout=5)
     check_output_folder(path)
 
 
@@ -479,6 +483,10 @@ def start_muxer(options, log, output, hybrid=False, audio_label=None):
     )
 
 
+class IncompleteRecording(RuntimeError):
+    pass
+
+
 class DiskRecording:
     def __init__(self, capture, app_id, name, folder, skip_pending=False):
         self.capture = capture
@@ -553,6 +561,9 @@ class DiskRecording:
                 self.partial.unlink()
             return None
         stem = recording_stem(self.started, self.name, self.app_id, year)
+        if self.error:
+            filename = self.capture.publish_file(self.partial, stem + " - Incomplete")
+            raise IncompleteRecording(f"{self.error} Incomplete recording saved as {filename}")
         return self.capture.publish_file(self.partial, stem)
 
 
@@ -838,14 +849,13 @@ class Capture:
                 raise RuntimeError("Could not finish the clip at the next keyframe. Try again.")
             return ClipSnapshot(chain(prefix.chunks, tail))
 
-    def save_clip(self, snapshot, year, folder):
+    def save_clip(self, snapshot, stem, folder):
         process = temporary = None
         try:
             if folder == OUTPUT:
                 self.run("mkdir", "-p", "--", str(folder))
             check_output_folder(folder)
             with tempfile.TemporaryFile() as log:
-                stem = recording_stem(datetime.now(), self.name, self.app_id, year) + " - Clip"
                 temporary = folder / f"{stem}.{uuid4().hex[:10]}.partial.mp4"
                 process = start_muxer(self.options, log, temporary)
                 deadline = time.monotonic() + 120
@@ -979,10 +989,11 @@ class Plugin:
 
     async def set_output_folder(self, path):
         try:
+            create = isinstance(path, dict) and path.get("create") is True
             if isinstance(path, dict):
                 path = path.get("path")
             folder = folder_path(path)
-            await asyncio.to_thread(prepare_output_folder, folder)
+            await asyncio.to_thread(prepare_output_folder, folder, create)
             self.save({**self.settings, "output_folder": str(folder)})
             return await self.get_status()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -1109,10 +1120,11 @@ class Plugin:
                 capture = self.capture
                 if not capture or capture.replay is None:
                     raise RuntimeError("Turn on Replay Clip before saving.")
-                year = self.release_years.get(capture.app_id)
+                stem = recording_stem(datetime.now(), capture.name, capture.app_id,
+                                      self.release_years.get(capture.app_id)) + " - Clip"
                 folder = self.output_folder
                 snapshot = await asyncio.to_thread(capture.snapshot_clip, seconds)
-            self.last_clip = await asyncio.to_thread(capture.save_clip, snapshot, year, folder)
+            self.last_clip = await asyncio.to_thread(capture.save_clip, snapshot, stem, folder)
             await self._notify_saved(self.last_clip)
         except (OSError, ValueError, RuntimeError, struct.error, subprocess.SubprocessError) as error:
             decky.logger.warning("Could not save recording clip: %s", error)
@@ -1192,7 +1204,15 @@ class Plugin:
             year = await year_task
             if year:
                 self.release_years[disk.app_id] = year
-        filename = await asyncio.to_thread(disk.finish, self.release_years.get(disk.app_id))
+        try:
+            filename = await asyncio.to_thread(disk.finish, self.release_years.get(disk.app_id))
+        except IncompleteRecording as error:
+            self.capture_error = str(error)
+            try:
+                await decky.emit("recorder_incomplete", str(error))
+            except Exception:
+                decky.logger.exception("Could not show incomplete recording notification")
+            raise
         if filename:
             self.last_file = filename
             await self._notify_saved(filename)

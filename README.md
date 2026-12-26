@@ -55,3 +55,10 @@ Se o processo cair ou faltar energia, o arquivo parcial fica na pasta de gravaç
 ```sh
 ffmpeg -i "gravacao.partial.mp4" -map 0 -c copy "gravacao-recuperada.mp4"
 ```
+
+## Compatibilidade
+
+O nome atual é Super Deck Recorder. A pasta de desenvolvimento mantém o nome
+antigo Super Deck Recording para compatibilidade. Use apenas Super-Deck-Recorder.zip
+para instalação. Se o disco não acompanhar a captura, o vídeo finalizado com os
+fragmentos disponíveis recebe o sufixo Incomplete e um aviso específico.

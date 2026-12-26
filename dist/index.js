@@ -230,7 +230,7 @@ function iconLabel(Icon, label, role) {
     );
 }
 
-const DirectoryItem = ({ item, onSelect }) => {
+const DirectoryItem = ({ item, onSelect, disabled }) => {
     const isParent = item === "..";
     return (h(DFL.DialogButton, { style: {
             width: "100%",
@@ -240,7 +240,7 @@ const DirectoryItem = ({ item, onSelect }) => {
             gap: "10px",
             fontSize: "14px",
             padding: "12px 14px",
-        }, onClick: () => onSelect(item) },
+        }, disabled, onClick: () => onSelect(item) },
         isParent ? h(FaChevronLeft, { size: 14 }) : h(FaFolder, { size: 14 }),
         isParent ? ".. (Parent folder)" : item));
 };
@@ -248,7 +248,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     const [currentPath, setCurrentPath] = SP_REACT.useState(startPath);
     const [directories, setDirectories] = SP_REACT.useState([]);
     const [parentPath, setParentPath] = SP_REACT.useState(null);
-    const [loading, setLoading] = SP_REACT.useState(false);
+    const [loading, setLoading] = SP_REACT.useState(true);
     const listRef = SP_REACT.useRef(null);
     const [saving, setSaving] = SP_REACT.useState(false);
     const [saveError, setSaveError] = SP_REACT.useState("");
@@ -256,6 +256,10 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     const [newFolderName, setNewFolderName] = SP_REACT.useState(null);
     const nameField = SP_REACT.useRef(null);
     const creatingFolder = SP_REACT.useRef(false);
+    const selecting = SP_REACT.useRef(false);
+    const request = SP_REACT.useRef(0);
+    const focusChild = SP_REACT.useRef(null);
+    const [missing, setMissing] = SP_REACT.useState(false);
     const creating = newFolderName !== null;
     SP_REACT.useEffect(() => {
         setCurrentPath(startPath);
@@ -264,8 +268,10 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     // After loading finishes, focus the first button in the list
     SP_REACT.useEffect(() => {
         if (!loading && !creating && listRef.current) {
-            const firstButton = listRef.current.querySelector("button");
-            firstButton?.focus();
+            const buttons = listRef.current.querySelectorAll("button");
+            const index = directories.indexOf(focusChild.current);
+            (index < 0 ? buttons[0] : buttons[index + (parentPath ? 2 : 1)])?.focus();
+            focusChild.current = null;
         }
     }, [loading, creating]);
     SP_REACT.useEffect(() => {
@@ -273,21 +279,26 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     }, [creating]);
 
     const loadDirectories = async (path) => {
+        const serial = ++request.current;
+        setMissing(false);
         setSaveError("");
         setListError("");
         setLoading(true);
         try {
             const res = await listRecordingFolders({ path });
+            if (serial !== request.current) return;
+            setMissing(res.missing === true);
             setParentPath(res.parent ?? null);
             setDirectories(res.success ? res.dirs : []);
             if (res.success) setCurrentPath(res.current);
             else setListError(res.error);
         } catch {
+            if (serial !== request.current) return;
             setDirectories([]);
             setParentPath(null);
             setListError("Could not open this folder. Choose another folder.");
         } finally {
-            setLoading(false);
+            if (serial === request.current) setLoading(false);
         }
     };
     const listItems = parentPath ? ["..", ...directories] : directories;
@@ -303,10 +314,12 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
         }
     };
     const handleSelectCurrent = async () => {
+        if (selecting.current || creatingFolder.current || loading || creating || (listError && !missing)) return;
+        selecting.current = true;
         setSaving(true);
         setSaveError("");
         try {
-            const result = await setOutputFolder({ path: currentPath });
+            const result = await setOutputFolder({ path: currentPath, create: missing });
             if (result.error) {
                 setSaveError(result.error);
                 return;
@@ -314,13 +327,15 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
             onSelect(result);
             closeModal();
         } catch {
-            setSaveError("Could not save the recording folder.");
+            setSaveError("Could not save this folder.");
         } finally {
+            selecting.current = false;
             setSaving(false);
         }
     };
     const handleGoUp = () => {
         if (parentPath) {
+            focusChild.current = currentPath.split("/").pop();
             setCurrentPath(parentPath);
             loadDirectories(parentPath);
         }
@@ -330,7 +345,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
         loadDirectories(home);
     };
     async function handleCreateFolder() {
-        if (loading || saving || listError || creatingFolder.current) return;
+        if (loading || saving || listError || selecting.current || creatingFolder.current) return;
         setSaveError("");
         if (!creating) {
             setNewFolderName("");
@@ -358,7 +373,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
     }
 
     function handleCancel() {
-        if (saving) return;
+        if (saving || selecting.current || creatingFolder.current) return;
         if (creating) {
             setNewFolderName(null);
             setSaveError("");
@@ -373,8 +388,7 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
             h("div", {
                 title: currentPath,
                 style: {
-                    padding: "10px 12px", borderRadius: "4px", overflow: "hidden",
-                    textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13px", marginBottom: "12px",
+                    padding: "10px 12px", borderRadius: "4px", overflowWrap: "anywhere", fontSize: "13px", marginBottom: "12px",
                     background: "var(--gpColor-Grey-7, rgba(255,255,255,0.05))",
                     color: "var(--gpColor-Grey-2, #ccc)",
                 },
@@ -408,13 +422,13 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
                                     disabled: saving, onClick: handleGoHome,
                                 }, h(FaHome, { size: 14 }), "Home"),
                                 ...(!creating ? listItems.map(item => h(DirectoryItem, {
-                                    key: item, item, onSelect: handleSelectItem,
+                                    key: item, item, disabled: saving, onSelect: handleSelectItem,
                                 })) : []),
                                 listError
                                     ? h("div", { role: "status", style: { padding: "20px", textAlign: "center" } }, listError)
-                                    : !creating && listItems.length === 0 && h("div", {
+                                    : !creating && directories.length === 0 && h("div", {
                                         style: { padding: "20px", color: "var(--gpColor-Grey-3, #aaa)", fontSize: "14px", textAlign: "center" },
-                                    }, "No subdirectories found")
+                                    }, "No subfolders")
                             )
                     )
                 )
@@ -433,8 +447,8 @@ const DirectoryPickerModal = ({ startPath, home, closeModal, onSelect }) => {
                 }, "Create Folder"),
                 h(DFL.DialogButton, { onClick: handleCancel, disabled: saving, style: actionStyle }, "Cancel"),
                 h(DFL.DialogButton, {
-                    onClick: handleSelectCurrent, disabled: loading || saving || creating, style: actionStyle,
-                }, "Select")
+                    onClick: handleSelectCurrent, disabled: loading || saving || creating || (Boolean(listError) && !missing), style: actionStyle,
+                }, selecting.current ? "Saving…" : missing ? "Create and Select" : "Select")
             )
         )
     );
@@ -713,6 +727,7 @@ function Content() {
 
     function openFolderPicker() {
         let modal;
+        const trigger = document.activeElement;
         const closeModal = () => modal?.Close();
         modal = DFL.showModal(h(DirectoryPickerModal, {
             startPath: status.folder,
@@ -727,7 +742,7 @@ function Content() {
             bHideMainWindowForPopouts: true,
             popupWidth: 700,
             popupHeight: 650,
-            fnOnClose: closeModal,
+            fnOnClose: () => trigger?.focus?.(),
         });
     }
 
@@ -815,7 +830,7 @@ function Content() {
                             fontSize: "11px", lineHeight: "1.2", maxWidth: "100%",
                             overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                         },
-                    }, status.folder)
+                    }, status.folder.length > 36 ? "…" + status.folder.slice(-35) : status.folder)
                 )),
                 h(DFL.DialogButton, {
                     disabled: busy || replayAction !== null || !status || status.switching || status.legacyInstalled,
@@ -871,6 +886,9 @@ export default function plugin() {
     let inFlight;
     let notifiedVersion;
     const listeners = new Set();
+    const incompleteListener = api.addEventListener("recorder_incomplete", message => {
+        api.toaster.toast({ title: "Recording incomplete", body: message });
+    });
     const savedListener = api.addEventListener("recorder_saved", filename => {
         api.toaster.toast({ title: "Saved", body: filename });
     });
@@ -919,6 +937,7 @@ export default function plugin() {
             active = false;
             clearInterval(timer);
             api.removeEventListener("recorder_saved", savedListener);
+            api.removeEventListener("recorder_incomplete", incompleteListener);
             listeners.clear();
         },
     };
